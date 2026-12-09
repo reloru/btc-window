@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v16</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v17</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -399,6 +399,13 @@ function kalshiRender(){
         const n = qty(), cu = kCost(ya, n), cd = kCost(na, n), eu = pu * 100 - cu, ed = (1 - pu) * 100 - cd, f = edgeHtml;
         return `<div style="margin-top:6px">Edge after fees, ${n} contract${n > 1 ? 's' : ''} · buy Up at ${ya}¢: ${f(eu)} · buy Down at ${na}¢: ${f(ed)}</div>`
           + `<div class="dim">Fair ${Math.round(pu * 100)}¢ / ${Math.round((1 - pu) * 100)}¢ · all-in ${cu.toFixed(2)}¢ / ${cd.toFixed(2)}¢ per contract (order cost rounds up to the cent) · resting limit orders pay no fee on this series · ticks 0.1¢ below 10¢ and above 90¢, 1¢ between</div>`;
+      })()
+    + (() => {                       // what Kalshi's own chart shows: rolling 60-s BRTI average over (t−60s, t], verified vs live_data
+        if (B.v == null || B.t == null || Date.now() - B.rx > 5000) return '';
+        const sec = Math.floor(B.t / 1000), w = filled(sec - 59, sec + 1).filter(x => x != null);
+        if (!w || w.length < 55) return '';
+        const ch = w.reduce((x, y) => x + y, 0) / w.length, gap = ch - B.v;
+        return `<div class="dim" style="margin-top:6px">Kalshi app chart now: $${fmt(ch)} (rolling 60-s average) · ${gap >= 0 ? '+' : '−'}$${Math.abs(gap).toFixed(2)} vs BRTI</div>`;
       })()
     + (lv != null ? `<div class="dim" style="margin-top:6px">Last settle (${new Date(K.last.close_time).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}): $${fmt(lv)} vs target $${fmt(lt)} → ${lv >= lt ? '<span class="up">Up</span>' : '<span class="dn">Down</span>'}</div>` : '');
 }

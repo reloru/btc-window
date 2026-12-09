@@ -38,3 +38,12 @@ The deploy workflow uploads the `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY` rep
 - Prices are kept to 0.1¢ because KXBTC15M uses the `tapered_deci_cent` price grid.
 - Fees: KXBTC15M is `quadratic` with `fee_multiplier` 1, which matches the 0.07·C·P·(1−P) taker fee the page uses. No series fee changes are scheduled.
 - Settlement window, checked 2026-12-09 against the last four settlements: the average over [T−60s, T) matches `expiration_value` within 0.3¢. The (T−60s, T] window that the WebSocket docs give for `last_60s_windowed_average_15min` is off by 12–73¢.
+
+## Kalshi doc findings applied (v16–v17)
+
+- **Fees by order size.** Retail Kalshi balances align to $0.01, and a fill's rounding overpayment is rebated only once it reaches 1¢ within the order. An order therefore costs ceil_cent(N·P + 0.07·N·P(1−P)): 1 contract at 5¢ costs 6¢. Polymarket rounds each fill's fee half-even to the cent. The **Contracts** input feeds every edge and cost comparison.
+- **No maker fee.** KXBTC15M is `fee_type: quadratic`, so resting limit orders pay no fee. Price ticks are 0.1¢ below 10¢ and above 90¢, and 1¢ in between (`tapered_deci_cent`).
+- **Market discovery.** The page builds the current ticker from the close time and reads that single market, because the filtered listing lags at rollover (it returned a finalized market after 19:00). The next market exists early with `floor_strike: null` until it opens; the card shows "stamping…" until then.
+- **Rules.** The market resolves Yes if the 60-s BRTI average before close is greater than or equal to the target (`strike_type: greater_or_equal`), with the value rounded to 2 decimals. `settlement_timer_seconds` is 1, and settlement landed about 6 s after close.
+- **Kalshi's chart.** `GET /live_data/events/{event}` (type `crypto`) plots the rolling 60-s BRTI average over (t−60s, t]; it matched 3,598 points within 0.1¢ on average. In the hour checked it was on average $20 and at most $306 away from BRTI spot (during a $382 one-minute drop). The Kalshi card shows that chart value and its gap to BRTI.
+- **Exchange status.** `GET /exchange/status` is polled every 30 s, and the card shows a banner when `trading_active` is false. Scheduled maintenance is Thursday 3–5 AM ET.
