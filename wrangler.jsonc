@@ -3,7 +3,10 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-11-01",
   "assets": { "directory": "./public", "binding": "ASSETS" },
-  "durable_objects": { "bindings": [{ "name": "FEED", "class_name": "Feed" }] },
+  "durable_objects": { "bindings": [{ "name": "FEED", "class_name": "FeedV2" }] },
   "triggers": { "crons": ["* * * * *"] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Feed"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Feed"] },
+    { "tag": "v2", "new_sqlite_classes": ["FeedV2"], "deleted_classes": ["Feed"] }
+  ]
 }

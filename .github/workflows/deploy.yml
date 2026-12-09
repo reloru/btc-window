@@ -13,7 +13,7 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "4.172.1"
-          command: deploy
+          command: deploy --var BUILD:${{ github.sha }}
           secrets: |
             KALSHI_API_KEY_ID
             KALSHI_PRIVATE_KEY

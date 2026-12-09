@@ -11,13 +11,14 @@ export default {
     if (url.pathname === '/api/kalshi') return kalshiProxy(url, env);
     if (url.pathname.startsWith('/api/')) {
       const stub = env.FEED.get(env.FEED.idFromName('brti'));
-      return stub.fetch(req);
+      const fwd = new Request(req); fwd.headers.set('x-build', env.BUILD || '');
+      return stub.fetch(fwd);
     }
     return env.ASSETS.fetch(req);
   },
   // every minute: keep the BRTI feed connected so history always covers the current window
   async scheduled(evt, env, ctx) {
-    ctx.waitUntil(env.FEED.get(env.FEED.idFromName('brti')).fetch('https://feed/api/status'));
+    ctx.waitUntil(env.FEED.get(env.FEED.idFromName('brti')).fetch('https://feed/api/status', { headers: { 'x-build': env.BUILD || '' } }));
   }
 };
 
@@ -69,7 +70,7 @@ async function sign(k, msg) {
 }
 
 // ---------- Durable Object ----------
-export class Feed {
+export class FeedV2 {
   constructor(state, env) {
     this.state = state; this.sql = state.storage.sql;
     this.env = env; this.clients = new Set(); this.buf = []; this.up = null; this.connecting = false;
@@ -85,10 +86,12 @@ export class Feed {
 
   async fetch(req) {
     const url = new URL(req.url);
+    const b = req.headers.get('x-build');           // a newer deploy forwarded this request: restart on the new code
+    if (b && this.env.BUILD && b !== this.env.BUILD) { this.state.abort('new build ' + b); }
     if (url.pathname === '/api/status') {
       this.touch(); this.ensureUp();
       for (let i = 0; i < 30 && !this.buf.length && !this.status.error; i++) await new Promise(r => setTimeout(r, 200));
-      return this.json({ ...this.status, clients: this.clients.size, history: this.buf.length, last: this.buf[this.buf.length - 1] || null });
+      return this.json({ ...this.status, build: this.env.BUILD || null, clients: this.clients.size, history: this.buf.length, last: this.buf[this.buf.length - 1] || null });
     }
     if (url.pathname === '/api/ws') {
       if (req.headers.get('Upgrade') !== 'websocket') return this.json({ error: 'expected websocket' }, 426);
