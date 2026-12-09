@@ -3,7 +3,7 @@
 
 const KALSHI_HOST = 'https://external-api-ws.kalshi.com';
 const WS_PATH = '/trade-api/ws/v2';
-const KEEP_MS = 16 * 60 * 1000;      // history kept for late joiners
+const KEEP_MS = 60 * 60 * 1000;      // history kept for late joiners and volatility
 
 export default {
   async fetch(req, env) {
@@ -94,7 +94,7 @@ export class Feed {
       if (req.headers.get('Upgrade') !== 'websocket') return this.json({ error: 'expected websocket' }, 426);
       const pair = new WebSocketPair(); const [client, server] = Object.values(pair);
       server.accept(); this.clients.add(server);
-      server.send(JSON.stringify({ type: 'hist', data: this.buf, status: this.status }));
+      server.send(JSON.stringify({ type: 'hist', d: this.buf.map(r => [r.t, r.v]), last: this.buf[this.buf.length - 1] || null, status: this.status }));
       const drop = () => { this.clients.delete(server); this.touch(); };
       server.addEventListener('close', drop); server.addEventListener('error', drop);
       this.touch(); this.ensureUp();
@@ -104,12 +104,17 @@ export class Feed {
   }
 
   touch() {                          // keep a 20-s alarm chain running so the object stays loaded
-    this.state.storage.getAlarm().then(a => { if (!a) this.state.storage.setAlarm(Date.now() + 20000); });
+    this.state.storage.getAlarm().then(a => { if (!a) this.state.storage.setAlarm(Date.now() + 10000); });
   }
 
-  async alarm() {
+  async alarm() {                    // watchdog: reconnect if ticks stall for 6 s
+    if (this.up && this.status.lastTickAt && Date.now() - this.status.lastTickAt > 6000) {
+      this.status.stalls = (this.status.stalls || 0) + 1;
+      const ws = this.up; this.up = null; this.status.connected = false;
+      try { ws.close(1000, 'stalled') } catch (e) {}
+    }
     await this.ensureUp();
-    await this.state.storage.setAlarm(Date.now() + 20000);
+    await this.state.storage.setAlarm(Date.now() + 10000);
   }
 
   broadcast(o) { const s = JSON.stringify(o); for (const c of this.clients) { try { c.send(s) } catch (e) { this.clients.delete(c) } } }

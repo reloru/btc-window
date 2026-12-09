@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v8</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v9</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -140,7 +140,8 @@ function onBrti(r){ B.v = r.v; B.t = r.t; B.a = r.a; B.rx = Date.now(); const s 
   let ws; try{ ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); }catch(e){ setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); return; }
   ws.onmessage = e => { let m; try{ m = JSON.parse(e.data) }catch(err){ return }
     if (m.status) B.status = m.status;
-    if (m.type === 'hist' && m.data){ mergeHist(m.data); const r = m.data[m.data.length - 1]; if (r){ B.v = r.v; B.t = r.t; B.a = r.a; B.rx = Date.now(); } }
+    if (m.type === 'hist'){ const list = m.d ? m.d.map(([t, v]) => ({t, v})) : (m.data || []); mergeHist(list);
+      const r = m.last || list[list.length - 1]; if (r){ B.v = r.v; B.t = r.t; B.a = r.a ?? null; B.rx = Date.now(); } }
     if (m.type === 'v') onBrti(m);
   };
   ws.onopen = () => { delay = 1000; };
@@ -165,9 +166,29 @@ function sampleTick(){
   if (brtiLive()) return;            // BRTI ticks fill samples directly
   const p = composite();
   if (p != null && (!samples.length || samples[samples.length - 1].s < s)) samples.push({s, p});
-  while (samples.length && samples[0].s < Math.floor(Date.now() / 1000) - 960) samples.shift();
+  while (samples.length && samples[0].s < Math.floor(Date.now() / 1000) - 3660) samples.shift();
 }
 
+function filled(a, b){             // per-second values on [a, b), carrying the last known price over gaps
+  const out = []; let i = 0, last = null;
+  while (i < samples.length && samples[i].s < a){ last = samples[i].p; i++; }
+  for (let s0 = a; s0 < b; s0++){ if (i < samples.length && samples[i].s === s0){ last = samples[i].p; i++; } out.push(last); }
+  return out;
+}
+function sigmaMulti(){             // per-sqrt-second vol from 1-s, 15-s and 60-s changes; take the largest
+  if (!samples.length) return null;
+  const now0 = Math.floor(Date.now() / 1000), start = Math.max(samples[0].s, now0 - 3600);
+  const ser = filled(start, now0 + 1).filter(v => v != null);
+  let best = null;
+  for (const [k, minN] of [[1, 30], [15, 20], [60, 20]]){
+    const r = []; for (let i = k; i < ser.length; i += k) r.push(ser[i] - ser[i - k]);
+    if (r.length < minN) continue;
+    const m = r.reduce((a, b) => a + b, 0) / r.length;
+    const sd = Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1)) / Math.sqrt(k);
+    if (best == null || sd > best) best = sd;
+  }
+  return best;
+}
 function sigmaPerSqrtSec(){       // std dev of 1-s changes over the last 10 min
   const r = [];
   for (let i = 1; i < samples.length; i++){
@@ -202,7 +223,7 @@ function render(){
   $('end').textContent = new Date(end * 1000).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
   $('left').textContent = `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}`;
 
-  const p = price(), est = composite(), sig = sigmaPerSqrtSec();
+  const p = price(), est = composite(), sig = sigmaMulti() ?? sigmaPerSqrtSec();
   $('comp').textContent = p == null ? 'connecting…' : '$' + fmt(p);
   $('srcLbl').textContent = brtiLive() ? 'BRTI (now) · settlement index' : 'Exchange estimate (now) · BRTI feed down';
   const st = B.status || {};
@@ -224,7 +245,7 @@ function render(){
   const winStart = end - 60;
   let mean, sd, locked = 0, n = 0;
   if (left <= 60){
-    for (const x of samples) if (x.s >= winStart && x.s < end && x.s <= now){locked += x.p; n++;}
+    { const lockedVals = filled(winStart, Math.min(end, Math.floor(now) + 1)).map(v => v ?? p); locked = lockedVals.reduce((a, b) => a + b, 0); n = lockedVals.length; }
     // 60 one-second values: n already recorded, the rest (60 - n) still to come at ~current price
     const rest = Math.max(0, 60 - n);
     mean = (locked + p * rest) / 60;
@@ -260,7 +281,7 @@ function render(){
     const km = K.cur, kEnd = km ? Math.round(new Date(km.close_time).getTime() / 1000) : 0;
     if (L === 900 && km && kEnd === end && isFinite(km.floor_strike)){ tgt = +km.floor_strike; tgtNote = ` · Kalshi target $${fmt(tgt)} (exact)`; }
     else {
-      for (const x of samples) if (x.s >= ws - 60 && x.s < ws){sum += x.p; cnt++;}
+      const fv = filled(ws - 60, ws).filter(v => v != null); sum = fv.reduce((a, b) => a + b, 0); cnt = fv.length;
       if (cnt >= 45){tgt = sum / cnt; tgtNote = ` · est. target $${fmt(tgt)} (type DK's to override)`;}
     }
   }
@@ -288,7 +309,9 @@ async function kalshiPoll(){
   try{
     const r = await fetch('/api/kalshi', {cache:'no-store'}); const j = await r.json();
     if (!r.ok) throw new Error(j.error || j.message || ('HTTP ' + r.status));
-    K.cur = (j.markets || [])[0] || null; K.err = null;
+    const nowMs = Date.now();
+    K.cur = (j.markets || []).find(m => new Date(m.close_time).getTime() > nowMs && new Date(m.open_time).getTime() <= nowMs) || null;
+    K.err = K.cur ? null : 'waiting for next Kalshi market';
   }catch(e){ K.err = String(e.message || e); }
 }
 async function kalshiLast(){
