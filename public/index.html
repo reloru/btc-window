@@ -12,6 +12,7 @@
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script src="/pwa.js" defer></script>
+<script src="/lifecycle.js" defer></script>
 <title>BTC Window</title>
 <style>
 /* Live BRTI-style estimate for 5/15-min BTC windows: composite of exchange mids,
@@ -36,7 +37,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v17</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v18</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -105,12 +106,15 @@ const store = {get(k, d){try{const v = localStorage.getItem(k); return v == null
 const V = {coinbase:{n:'Coinbase'}, kraken:{n:'Kraken'}, bitstamp:{n:'Bitstamp'}, cdc:{n:'Crypto.com'}};
 function setMid(k, bid, ask){bid = +bid; ask = +ask; if (bid > 0 && ask > 0 && ask >= bid){V[k].mid = (bid + ask) / 2; V[k].t = Date.now();}}
 
+// one entry per socket loop; lifecycle.js calls kick() on iOS resume: drop the socket and its pending retry, connect now
+const FEEDS = window.btcwFeeds = {};
 function connect(k, url, onOpen, onMsg, delay = 1000){
   let ws;
-  try{ws = new WebSocket(url)}catch(e){setTimeout(() => connect(k, url, onOpen, onMsg, Math.min(delay * 2, 30000)), delay); return;}
+  const f = FEEDS[k] = {at: Date.now(), rx: 0, timer: 0, get ws(){ return ws; }, kick: () => { clearTimeout(f.timer); if (ws){ ws.onclose = null; try{ ws.close() }catch(e){} } connect(k, url, onOpen, onMsg); }};
+  try{ws = new WebSocket(url)}catch(e){f.timer = setTimeout(() => connect(k, url, onOpen, onMsg, Math.min(delay * 2, 30000)), delay); return;}
   ws.onopen = () => {delay = 1000; onOpen(ws);};
-  ws.onmessage = e => {try{onMsg(JSON.parse(e.data), ws)}catch(err){}};
-  ws.onclose = () => setTimeout(() => connect(k, url, onOpen, onMsg, Math.min(delay * 2, 30000)), delay);
+  ws.onmessage = e => {f.rx = Date.now(); try{onMsg(JSON.parse(e.data), ws)}catch(err){}};
+  ws.onclose = () => f.timer = setTimeout(() => connect(k, url, onOpen, onMsg, Math.min(delay * 2, 30000)), delay);
   ws.onerror = () => {try{ws.close()}catch(e){}};
 }
 
@@ -153,10 +157,12 @@ function onBrti(r){ B.v = r.v; B.t = r.t; B.a = r.a; B.rx = Date.now(); const s 
 const PML = {live:{}, st:null};
 const KL = {live:{}, st:null};            // Kalshi live ticker (best bid/ask) pushed by the backend          // Polymarket live BBO pushed by the backend stream
 (function brtiConnect(delay = 1000){
-  let ws; try{ ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); }catch(e){ setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); return; }
+  let ws, wd = 0;
+  const f = FEEDS.brti = {at: Date.now(), rx: 0, timer: 0, get ws(){ return ws; }, kick: () => { clearTimeout(f.timer); clearInterval(wd); if (ws){ ws.onclose = null; try{ ws.close() }catch(e){} } brtiConnect(1000); }};
+  try{ ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); }catch(e){ f.timer = setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); return; }
   let lastRx = Date.now();                 // watchdog: a socket silent for 10 s is replaced (BRTI ticks arrive every second)
-  const wd = setInterval(() => { if (Date.now() - lastRx > 10000){ clearInterval(wd); ws.onclose = null; try{ ws.close() }catch(e){} brtiConnect(1000); } }, 2000);
-  ws.onmessage = e => { lastRx = Date.now(); let m; try{ m = JSON.parse(e.data) }catch(err){ return }
+  wd = setInterval(() => { if (Date.now() - lastRx > 10000){ clearInterval(wd); ws.onclose = null; try{ ws.close() }catch(e){} brtiConnect(1000); } }, 2000);
+  ws.onmessage = e => { f.rx = lastRx = Date.now(); let m; try{ m = JSON.parse(e.data) }catch(err){ return }
     if (m.status) B.status = m.status;
     if (m.type === 'hist'){ const list = m.d ? m.d.map(([t, v]) => ({t, v})) : (m.data || []); mergeHist(list);
       const r = m.last || (B.v == null ? list[list.length - 1] : null); if (r){ B.v = r.v; B.t = r.t; B.a = r.a ?? null; B.rx = Date.now(); } }
@@ -169,7 +175,7 @@ const KL = {live:{}, st:null};            // Kalshi live ticker (best bid/ask) p
     if (m.type === 'k') KL.live[m.ticker] = m;
   };
   ws.onopen = () => { delay = 1000; };
-  ws.onclose = () => { clearInterval(wd); setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); };
+  ws.onclose = () => { clearInterval(wd); f.timer = setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); };
   ws.onerror = () => { try{ ws.close() }catch(e){} };
 })();
 const brtiLive = () => B.v != null && Date.now() - B.rx < 5000;
@@ -465,6 +471,8 @@ function pmRender(){
 }
 lenSel.addEventListener('change', () => { PM.d = null; pmPoll(); });
 pmPoll(); setInterval(pmPoll, 1000); setInterval(pmRender, 250);
+// lifecycle.js: poll now on iOS resume; a request from before suspension may still hold a busy flag
+window.btcwPoll = () => { kBusy = false; pmBusy = false; kalshiPoll(); kalshiLast(); pmPoll(); };
 
 $('tgt').oninput = render;
 setInterval(render, 250);

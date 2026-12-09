@@ -4,7 +4,7 @@
 // so those requests go straight to the network. WebSocket connections never reach a service worker.
 const VERSION = new URL(self.location.href).searchParams.get('v') || '0';
 const CACHE = 'btcw-static-' + VERSION;
-const PRECACHE = ['/', '/pwa.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
+const PRECACHE = ['/', '/pwa.js', '/lifecycle.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(PRECACHE.map(u => new Request(u, { cache: 'reload' })))));
