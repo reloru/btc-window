@@ -32,8 +32,8 @@ There is no build step and no test suite. Before pushing:
 - A push to `main` runs `.github/workflows/deploy.yml`: wrangler 4.172.1
   `deploy --var BUILD:<sha> --var BUILD_N:<run number>`, uploading the Kalshi and Polymarket repo secrets as Worker
   secrets.
-- Changes from Claude sessions land through a pull request squash-merged into `main`. The `main` ruleset only blocks
-  deletion; there are no required checks.
+- The `main` ruleset only blocks deletion; there are no required checks. Commits have reached `main` both as direct
+  pushes and as squash-merged pull requests (#1, #2); either triggers the deploy.
 - Confirm a deploy: `curl -s https://btc-window.reloru.workers.dev/api/status` returns `build` equal to the merged
   commit SHA and `buildN` equal to the workflow run number.
 - The Durable Object restarts only when a request carries a higher `BUILD_N` than its own.

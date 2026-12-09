@@ -45,8 +45,10 @@
 
   const style = document.createElement('style');
   style.textContent = `
-#pwaRow{display:flex;justify-content:flex-end;margin-top:8px}
-#pwaWake{display:inline-flex;align-items:center;gap:10px;min-height:44px;padding:6px 8px 6px 14px;font-size:14px;
+#pwaRow{display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:8px}
+#pwaWakeNote{flex:1 1 auto;text-align:right;font-size:12px;color:var(--dim,#8b95a5)}
+#pwaWakeNote:empty{display:none}
+#pwaWake{flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:10px;min-height:44px;padding:6px 8px 6px 14px;font-size:14px;
  color:var(--dim,#8b95a5);background:var(--card,#171b22);border:1px solid #2a313c;border-radius:22px}
 #pwaWake i{position:relative;flex:none;width:36px;height:22px;border-radius:11px;background:#2a313c;transition:background .15s}
 #pwaWake i::after{content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#8b95a5;transition:transform .15s}
@@ -56,10 +58,11 @@
 #pwaWake[data-state=wait] i{background:var(--acc,#f5a623)}`;
   document.head.appendChild(style);
 
-  const row = document.createElement('div'), btn = document.createElement('button');
-  row.id = 'pwaRow'; btn.id = 'pwaWake'; btn.type = 'button';
+  const row = document.createElement('div'), note = document.createElement('span'), btn = document.createElement('button');
+  row.id = 'pwaRow'; note.id = 'pwaWakeNote'; btn.id = 'pwaWake'; btn.type = 'button';
+  note.setAttribute('role', 'status');
   btn.innerHTML = '<span>Keep screen on</span><i aria-hidden="true"></i>';
-  row.appendChild(btn);
+  row.append(note, btn);
   const header = document.getElementById('len') && document.getElementById('len').parentElement;
   if (header && header.parentElement === document.body) header.after(row); else document.body.prepend(row);
 
@@ -70,7 +73,8 @@
   const paint = () => {
     btn.dataset.state = lock ? 'on' : want ? 'wait' : 'off';
     btn.setAttribute('aria-pressed', lock ? 'true' : 'false');
-    btn.title = lock ? 'The screen stays on while this page is open' : want && err ? err : '';
+    btn.title = lock ? 'The screen stays on while this page is open' : '';
+    note.textContent = !lock && want && err ? err : '';      // iPhone shows no tooltips, so the reason is visible text
   };
 
   wakeAcquire = async () => {
@@ -81,7 +85,7 @@
       lock = l; err = '';
       l.addEventListener('release', () => { if (lock === l) lock = null; paint(); });   // the system drops it when the page is hidden
       if (!want) { lock = null; l.release().catch(() => {}); }   // toggled off while the request was pending
-    } catch (e) { err = 'Keep screen on was refused: ' + (e.message || e.name); }
+    } catch (e) { err = 'Refused: ' + (e.message || e.name); }
     pending = false;
     paint();
   };
