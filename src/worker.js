@@ -8,6 +8,7 @@ const KEEP_MS = 16 * 60 * 1000;      // history kept for late joiners
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname === '/api/kalshi') return kalshiProxy(url, env);
     if (url.pathname.startsWith('/api/')) {
       const stub = env.FEED.get(env.FEED.idFromName('brti'));
       return stub.fetch(req);
@@ -19,6 +20,23 @@ export default {
     ctx.waitUntil(env.FEED.get(env.FEED.idFromName('brti')).fetch('https://feed/api/status'));
   }
 };
+
+// ---------- Kalshi REST (read-only, allow-listed paths) ----------
+const REST_BASE = 'https://external-api.kalshi.com';
+let restKey = null;
+async function kalshiGet(env, path) {           // path like /trade-api/v2/markets?series_ticker=...
+  if (!restKey) restKey = await loadKey(env.KALSHI_PRIVATE_KEY);
+  const ts = String(Date.now()), bare = path.split('?')[0];
+  const sig = await sign(restKey, ts + 'GET' + bare);
+  const r = await fetch(REST_BASE + path, { headers: { 'KALSHI-ACCESS-KEY': env.KALSHI_API_KEY_ID, 'KALSHI-ACCESS-TIMESTAMP': ts, 'KALSHI-ACCESS-SIGNATURE': sig, accept: 'application/json' } });
+  return { status: r.status, body: await r.text() };
+}
+async function kalshiProxy(url, env) {
+  const p = url.searchParams.get('p') || '/trade-api/v2/markets?series_ticker=KXBTC15M&status=open';
+  if (!/^\/trade-api\/v2\/(markets|series|events)(\/|\?|$)/.test(p)) return new Response('{"error":"path not allowed"}', { status: 400, headers: { 'content-type': 'application/json' } });
+  try { const r = await kalshiGet(env, p); return new Response(r.body, { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
+  catch (e) { return new Response(JSON.stringify({ error: String(e.message || e) }), { status: 502, headers: { 'content-type': 'application/json' } }); }
+}
 
 // ---------- signing ----------
 function b64ToBytes(b64) { const s = atob(b64); const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; }
