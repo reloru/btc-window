@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v11</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v12</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -68,6 +68,11 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 <div class="card">
   <div class="dim">Kalshi BTC 15-min (same BRTI settlement)</div>
   <div id="kal" class="dim">loading…</div>
+</div>
+
+<div class="card">
+  <div class="dim" id="pmLbl">Polymarket US BTC (same BRTI settlement)</div>
+  <div id="pm" class="dim">loading…</div>
 </div>
 
 <div class="card">
@@ -239,7 +244,7 @@ function render(){
   }).join('');
   {const off = brtiLive() ? 0 : cal; $('cdcPrem').textContent = V.cdc.mid && p != null && nowMs - V.cdc.t < 10000 ? (V.cdc.mid + off - p >= 0 ? '+$' : '−$') + fmt(Math.abs(V.cdc.mid + off - p)) : '—';}
 
-  if (p == null){return;}
+  if (p == null){P.end = 0; return;}
 
   // settlement = mean of the 60 one-second values in (end-60, end]
   const winStart = end - 60;
@@ -260,6 +265,7 @@ function render(){
     $('lockInfo').textContent = `Averaging window opens in ${Math.ceil(left - 60)}s`;
   }
   $('proj').textContent = '$' + fmt(mean);
+  P.mean = mean; P.sd = sd; P.end = end; P.L = L;
 
   const typed = parseFloat(($('tgt').value || '').replace(/[$,]/g, ''));
   {                                  // compare DK's typed target with candidate BRTI values at window open
@@ -279,7 +285,9 @@ function render(){
   if (!isFinite(tgt)){             // estimate DK's target: 60-s average just before window start
     const ws = end - L; let sum = 0, cnt = 0;
     const km = K.cur, kEnd = km ? Math.round(new Date(km.close_time).getTime() / 1000) : 0;
+    const pd = PM.d;
     if (L === 900 && km && kEnd === end && isFinite(km.floor_strike)){ tgt = +km.floor_strike; tgtNote = ` · Kalshi target $${fmt(tgt)} (exact)`; }
+    else if (pd && pd.end === end && pd.end - pd.start === L && pd.priceToBeat != null){ tgt = pd.priceToBeat; tgtNote = ` · Polymarket target $${fmt(tgt)} (exact)`; }
     else {
       const fv = filled(ws - 60, ws).filter(v => v != null); sum = fv.reduce((a, b) => a + b, 0); cnt = fv.length;
       if (cnt >= 45){tgt = sum / cnt; tgtNote = ` · est. target $${fmt(tgt)} (type DK's to override)`;}
@@ -296,12 +304,11 @@ function render(){
 
   let pu = null;
   if (sd != null) pu = sd < 1e-6 ? (d >= 0 ? 1 : 0) : normCdf(d / sd);
-  P.pu = pu; P.end = end; P.L = L; P.kalshi = tgtNote.includes('Kalshi target');
   { // highest DK price worth paying: fair − DK fee (1¢ at 1–19¢/97–99¢, else 2¢) − 2¢ cushion for model error
     const dkFee = c => (c <= 19 || c >= 97) ? 1 : 2;
     const maxBuy = fc => { for (let c = 99; c >= 1; c--) if (fc - c - dkFee(c) >= 2) return c; return null; };
     const mu = pu == null ? null : maxBuy(pu * 100), md = pu == null ? null : maxBuy((1 - pu) * 100);
-    const src = isFinite(typed) ? '' : ' · <span class="dn">using est. target, type DK’s</span>';
+    const src = isFinite(typed) ? '' : ' · <span class="dn">using ' + (tgtNote.includes('(exact)') ? 'Kalshi/Polymarket' : 'est.') + ' target, type DK’s</span>';
     $('dkth').innerHTML = pu == null ? 'DK buy-if: —' : `DK buy-if ≤ <b class="up">Above ${mu ?? '—'}¢</b> · <b class="dn">Below ${md ?? '—'}¢</b><br>after DK fee + 2¢ cushion${src}`;
   }
   $('pUp').textContent = pu == null ? '…' : Math.round(pu * 100) + '%';
@@ -312,7 +319,10 @@ function render(){
 
 // ---------- Kalshi 15-min market via backend ----------
 const K = {cur:null, last:null, err:null};
-const P = {pu:null, end:0, L:0, kalshi:false};
+const P = {mean:null, sd:null, end:0, L:0};
+// P(settle ≥ target) for any venue's own target, from the current projection (independent of the typed DK target)
+const puFor = t => P.end === 0 || P.sd == null || !isFinite(t) ? null : P.sd < 1e-6 ? (P.mean >= t ? 1 : 0) : normCdf((P.mean - t) / P.sd);
+const edgeHtml = e => `<b class="${e > 0 ? 'up' : 'dn'}">${e >= 0 ? '+' : '−'}${Math.abs(e).toFixed(1)}¢</b>`;
 const takerFee = c => 7 * (c / 100) * (1 - c / 100);   // cents per contract, before Kalshi rounds each order up to the next cent
 const usd = x => x == null || x === '' ? null : Math.round(parseFloat(x) * 100);
 async function kalshiPoll(){
@@ -338,15 +348,62 @@ function kalshiRender(){
   el.innerHTML = `<div class="row" style="justify-content:space-between"><div><div class="dim">Target · closes ${closes.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</div><div class="mid">$${fmt(m.floor_strike)}</div></div>`
     + `<div style="text-align:right"><div class="dim">Up bid/ask · Down bid/ask</div><div class="mid"><span class="up">${yb ?? '—'}/${ya ?? '—'}¢</span> · <span class="dn">${nb ?? '—'}/${na ?? '—'}¢</span></div></div></div>`
     + (() => {
-        const kEnd = Math.round(closes.getTime() / 1000);
-        if (P.pu == null || P.L !== 900 || !P.kalshi || P.end !== kEnd || ya == null || na == null) return `<div class="dim" style="margin-top:6px">Edge vs Kalshi: switch to 15 min mode with no DK target typed</div>`;
-        const eu = P.pu * 100 - ya - takerFee(ya), ed = (1 - P.pu) * 100 - na - takerFee(na);
-        const f = e => `<b class="${e > 0 ? 'up' : 'dn'}">${e >= 0 ? '+' : '−'}${Math.abs(e).toFixed(1)}¢</b>`;
-        return `<div style="margin-top:6px">Edge after taker fee · buy Up at ${ya}¢: ${f(eu)} · buy Down at ${na}¢: ${f(ed)}</div><div class="dim">Fair ${Math.round(P.pu * 100)}¢ / ${Math.round((1 - P.pu) * 100)}¢ · fee ${takerFee(ya).toFixed(1)}¢ / ${takerFee(na).toFixed(1)}¢ per contract, min 1¢ per order</div>`;
+        const kEnd = Math.round(closes.getTime() / 1000), pu = P.end === kEnd ? puFor(+m.floor_strike) : null;
+        if (pu == null || ya == null || na == null) return `<div class="dim" style="margin-top:6px">Edge vs Kalshi: shown when the selected window ends with this market (15 min, or the last 5 min of it)</div>`;
+        const eu = pu * 100 - ya - takerFee(ya), ed = (1 - pu) * 100 - na - takerFee(na), f = edgeHtml;
+        return `<div style="margin-top:6px">Edge after taker fee · buy Up at ${ya}¢: ${f(eu)} · buy Down at ${na}¢: ${f(ed)}</div><div class="dim">Fair ${Math.round(pu * 100)}¢ / ${Math.round((1 - pu) * 100)}¢ · fee ${takerFee(ya).toFixed(1)}¢ / ${takerFee(na).toFixed(1)}¢ per contract, min 1¢ per order</div>`;
       })()
     + (lv != null ? `<div class="dim" style="margin-top:6px">Last settle (${new Date(K.last.close_time).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}): $${fmt(lv)} vs target $${fmt(lt)} → ${lv >= lt ? '<span class="up">Up</span>' : '<span class="dn">Down</span>'}</div>` : '');
 }
 kalshiPoll(); kalshiLast(); setInterval(kalshiPoll, 2000); setInterval(kalshiLast, 30000); setInterval(kalshiRender, 500);
+
+// ---------- Polymarket US BTC up/down (5m / 15m / 1h) via backend ----------
+const PM = {d:null, err:null};
+const pmH = () => ({5:'5m', 15:'15m', 60:'1h'})[lenSel.value] || '15m';
+const pmFee = (c, th) => th * 100 * (c / 100) * (1 - c / 100);   // cents per contract; exchange rounds each fill's fee to the nearest cent (half-even)
+const cents = x => x == null ? null : Math.round(x * 1000) / 10;
+let pmBusy = false;
+async function pmPoll(){
+  if (pmBusy) return; pmBusy = true;
+  try{
+    const h = pmH(), r = await fetch('/api/pmbtc?h=' + h, {cache:'no-store'}), j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+    if (h === pmH()){ PM.d = j; PM.err = j.error && !j.status ? j.error : null; }
+  }catch(e){ PM.err = String(e.message || e); }
+  pmBusy = false;
+}
+function pmRender(){
+  const el = $('pm'), d = PM.d, h = pmH();
+  $('pmLbl').textContent = `Polymarket US BTC ${h} up/down (same BRTI settlement, ties go Up)`;
+  if (!d || d.h !== h){ el.textContent = PM.err ? 'Polymarket error: ' + PM.err : 'loading…'; return; }
+  if (!d.status){ el.textContent = 'No Polymarket market for this window yet' + (d.error ? ` (${d.error})` : ''); return; }
+  const b = d.bbo || {}, ub = cents(b.bid), ua = cents(b.ask), db = ua == null ? null : Math.round((100 - ua) * 10) / 10, da = ub == null ? null : Math.round((100 - ub) * 10) / 10;
+  const th = d.fee ?? 0.11, closes = new Date(d.end * 1000), open = b.state === 'MARKET_STATE_OPEN';
+  let html = `<div class="row" style="justify-content:space-between"><div><div class="dim">Target · closes ${closes.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</div><div class="mid">${d.priceToBeat == null ? '<span class="dim">stamping…</span>' : '$' + fmt(d.priceToBeat)}</div></div>`
+    + `<div style="text-align:right"><div class="dim">Up bid/ask · Down bid/ask</div><div class="mid"><span class="up">${ub ?? '—'}/${ua ?? '—'}¢</span> · <span class="dn">${db ?? '—'}/${da ?? '—'}¢</span></div></div></div>`;
+  if (!open) html += `<div class="dn" style="margin-top:6px">Book state: ${String(b.state || d.status).replace(/^MARKET_(STATE|STATUS)_/, '').toLowerCase()}</div>`;
+  const pu = P.end === d.end ? puFor(d.priceToBeat) : null;
+  if (pu == null || ua == null || da == null) html += `<div class="dim" style="margin-top:6px">Edge: ${d.priceToBeat == null ? 'waiting for target' : 'waiting for projection'}</div>`;
+  else {
+    const eu = pu * 100 - ua - pmFee(ua, th), ed = (1 - pu) * 100 - da - pmFee(da, th);
+    html += `<div style="margin-top:6px">Edge after taker fee · buy Up at ${ua}¢: ${edgeHtml(eu)} · buy Down at ${da}¢: ${edgeHtml(ed)}</div>`
+      + `<div class="dim">Fair ${Math.round(pu * 100)}¢ / ${Math.round((1 - pu) * 100)}¢ · fee ${pmFee(ua, th).toFixed(1)}¢ / ${pmFee(da, th).toFixed(1)}¢ per contract (Θ ${th}, rounded per fill) · depth ${b.bidShares ?? '—'} bid / ${b.askShares ?? '—'} ask shares</div>`;
+    const km = K.cur;                 // same window on Kalshi: compare all-in cost per contract
+    if (km && Math.round(new Date(km.close_time).getTime() / 1000) === d.end && +km.floor_strike === d.priceToBeat){
+      const ya = usd(km.yes_ask_dollars), na = usd(km.no_ask_dollars);
+      if (ya != null && na != null){
+        const ku = ya + takerFee(ya), kd = na + takerFee(na), pmu = ua + pmFee(ua, th), pmd = da + pmFee(da, th);
+        html += `<div style="margin-top:6px">All-in cost · Up: Kalshi ${ku.toFixed(1)}¢ vs PM ${pmu.toFixed(1)}¢ → <b>${ku <= pmu ? 'Kalshi' : 'Polymarket'}</b> · Down: Kalshi ${kd.toFixed(1)}¢ vs PM ${pmd.toFixed(1)}¢ → <b>${kd <= pmd ? 'Kalshi' : 'Polymarket'}</b></div>`;
+        if (ua + na < 100 - 1e-9 || ya + da < 100 - 1e-9) html += `<div class="up">Cross-venue: Up+Down asks sum below 100¢ before fees (${Math.min(ua + na, ya + da).toFixed(1)}¢)</div>`;
+      }
+    }
+  }
+  const pv = d.prev;
+  if (pv && pv.settlement != null && pv.priceToBeat != null) html += `<div class="dim" style="margin-top:6px">Last settle (${new Date(pv.end * 1000).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}): $${fmt(pv.settlement)} vs target $${fmt(pv.priceToBeat)} → ${pv.settlement >= pv.priceToBeat ? '<span class="up">Up</span>' : '<span class="dn">Down</span>'}</div>`;
+  el.innerHTML = html;
+}
+lenSel.addEventListener('change', () => { PM.d = null; pmPoll(); });
+pmPoll(); setInterval(pmPoll, 2000); setInterval(pmRender, 500);
 
 $('tgt').oninput = render;
 setInterval(render, 250);

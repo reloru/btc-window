@@ -10,6 +10,8 @@ export default {
     const url = new URL(req.url);
     if (url.pathname === '/api/kalshi') return kalshiProxy(url, env);
     if (url.pathname === '/api/pm') return pmProxy(url, env);
+    if (url.pathname === '/api/pmbtc') return pmBtc(url, env);
+    if (url.pathname === '/api/pmcheck') return pmCheck(url, env);
     if (url.pathname.startsWith('/api/')) {
       const stub = env.FEED2.get(env.FEED2.idFromName('brti'));
       const fwd = new Request(req); fwd.headers.set('x-build', env.BUILD || '');
@@ -55,6 +57,64 @@ async function pmProxy(url, env) {
     const body = await r.text(); cache.set(key, { at: Date.now(), status: r.status, body });
     return new Response(body, { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
   } catch (e) { return new Response(JSON.stringify({ error: String(e.message || e) }), { status: 502, headers: { 'content-type': 'application/json' } }); }
+}
+
+// ---------- Polymarket US authenticated API (Ed25519 over ts + METHOD + path, no query) ----------
+const PM_API = 'https://api.polymarket.us';
+let pmKeyP = null;
+function pmKey(env) {
+  if (!pmKeyP) pmKeyP = (async () => {
+    const raw = b64ToBytes(String(env.POLYMARKET_US_SECRET_KEY || '').trim());
+    if (raw.length !== 32 && raw.length !== 64) throw new Error(`POLYMARKET_US_SECRET_KEY decodes to ${raw.length} bytes, expected 32 or 64`);
+    const pk8 = Uint8Array.from([...[0x30,0x2e,0x02,0x01,0x00,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x04,0x22,0x04,0x20], ...raw.slice(0, 32)]);
+    return crypto.subtle.importKey('pkcs8', pk8, { name: 'Ed25519' }, false, ['sign']);
+  })().catch(e => { pmKeyP = null; throw e; });
+  return pmKeyP;
+}
+async function pmAuthGet(env, path) {
+  const key = await pmKey(env), ts = String(Date.now()), bare = path.split('?')[0];
+  const sig = await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(ts + 'GET' + bare));
+  return fetch(PM_API + path, { headers: { accept: 'application/json', 'X-PM-Access-Key': String(env.POLYMARKET_US_KEY_ID || '').trim(), 'X-PM-Timestamp': ts, 'X-PM-Signature': bytesToB64(sig) } });
+}
+// key check: reports only HTTP status per probe path (never account data, since this URL is public)
+async function pmCheck(url, env) {
+  const out = { keyIdSet: !!env.POLYMARKET_US_KEY_ID, secretSet: !!env.POLYMARKET_US_SECRET_KEY, probes: [] };
+  try { await pmKey(env); out.keyImport = 'ok'; } catch (e) { out.keyImport = String(e.message || e); }
+  if (out.keyImport === 'ok') for (const p of ['/v1/markets?limit=1', '/v1/account/balances', '/v1/portfolio/positions', '/v1/orders/open']) {
+    try { const r = await pmAuthGet(env, p); const t = await r.text(); out.probes.push({ path: p, status: r.status, error: r.ok ? undefined : t.slice(0, 200) }); }
+    catch (e) { out.probes.push({ path: p, error: String(e.message || e) }); }
+  }
+  return new Response(JSON.stringify(out, null, 1), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+}
+// current BTC up/down window on Polymarket US: market terms + BBO + previous window, one call
+const PM_H = { '5m': 300, '15m': 900, '1h': 3600 };
+const pmSlug = (h, t) => { const d = new Date(t * 1000), z = n => String(n).padStart(2, '0'); return `cpc-btc-updown-${h}-${d.getUTCFullYear()}-${z(d.getUTCMonth() + 1)}-${z(d.getUTCDate())}-${z(d.getUTCHours())}${z(d.getUTCMinutes())}z`; };
+async function pmJson(env, path) {
+  const hit = cache.get('pm:' + path);
+  if (hit && Date.now() - hit.at < 1000) return hit.j;
+  let r = null, j = null;
+  try { r = await fetch(PM_GATEWAY + path, { headers: { accept: 'application/json', 'user-agent': 'btc-window/1.0' } }); } catch (e) {}
+  if ((!r || r.status >= 500) && env.POLYMARKET_US_SECRET_KEY) { try { r = await pmAuthGet(env, path); } catch (e) {} }
+  if (r) { try { j = await r.json(); } catch (e) {} if (!r.ok) j = { error: (j && (j.message || j.error)) || 'HTTP ' + r.status, status: r.status }; }
+  else j = { error: 'network' };
+  cache.set('pm:' + path, { at: Date.now(), j }); return j;
+}
+async function pmBtc(url, env) {
+  const h = PM_H[url.searchParams.get('h')] ? url.searchParams.get('h') : '15m', L = PM_H[h];
+  const start = Math.floor(Date.now() / 1000 / L) * L, slug = pmSlug(h, start), prevSlug = pmSlug(h, start - L);
+  const [m, b, pm] = await Promise.all([pmJson(env, '/v1/market/slug/' + slug), pmJson(env, `/v1/markets/${slug}/bbo`), pmJson(env, '/v1/market/slug/' + prevSlug)]);
+  const v = x => x && x.value != null ? +x.value : null;
+  const terms = mk => (mk && mk.market && mk.market.assetPriceTerms) || {};
+  const t = terms(m), pt = terms(pm), md = (b && b.marketData) || {};
+  const body = {
+    h, slug, start, end: start + L,
+    status: m && m.market ? m.market.status : null, error: m && m.error || null,
+    priceToBeat: v(t.priceToBeat), fee: m && m.market ? m.market.feeCoefficient : null, tick: m && m.market ? m.market.orderPriceMinTickSize : null,
+    bbo: b && b.marketData ? { bid: v(md.bestBid), ask: v(md.bestAsk), last: v(md.lastTradePx), bidShares: md.bidShares, askShares: md.askShares, state: md.state, ts: md.lastPriceSample && md.lastPriceSample.ts } : null,
+    bboError: b && b.error || null,
+    prev: pm && pm.market ? { slug: prevSlug, end: start, priceToBeat: v(pt.priceToBeat), settlement: v(pt.settlementPrice), status: pm.market.status } : null,
+  };
+  return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
 
 // ---------- signing ----------
