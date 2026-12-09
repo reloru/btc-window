@@ -9,6 +9,7 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (url.pathname === '/api/kalshi') return kalshiProxy(url, env);
+    if (url.pathname === '/api/pm') return pmProxy(url, env);
     if (url.pathname.startsWith('/api/')) {
       const stub = env.FEED2.get(env.FEED2.idFromName('brti'));
       const fwd = new Request(req); fwd.headers.set('x-build', env.BUILD || '');
@@ -40,6 +41,20 @@ async function kalshiProxy(url, env) {
   if (hit && Date.now() - hit.at < 1000) return new Response(hit.body, { status: hit.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
   try { const r = await kalshiGet(env, p); cache.set(p, { at: Date.now(), ...r }); return new Response(r.body, { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
   catch (e) { return new Response(JSON.stringify({ error: String(e.message || e) }), { status: 502, headers: { 'content-type': 'application/json' } }); }
+}
+
+// ---------- Polymarket US public gateway (read-only, allow-listed paths) ----------
+const PM_GATEWAY = 'https://gateway.polymarket.us';
+async function pmProxy(url, env) {
+  const p = url.searchParams.get('p') || '/v1/markets?limit=5';
+  if (!/^\/v1\/(markets?|events|series|search|price-history|asset-prices)(\/|\?|$)/.test(p)) return new Response('{"error":"path not allowed"}', { status: 400, headers: { 'content-type': 'application/json' } });
+  const key = 'pm:' + p, hit = cache.get(key);
+  if (hit && Date.now() - hit.at < 1000) return new Response(hit.body, { status: hit.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  try {
+    const r = await fetch(PM_GATEWAY + p, { headers: { accept: 'application/json', 'user-agent': 'btc-window/1.0' } });
+    const body = await r.text(); cache.set(key, { at: Date.now(), status: r.status, body });
+    return new Response(body, { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  } catch (e) { return new Response(JSON.stringify({ error: String(e.message || e) }), { status: 502, headers: { 'content-type': 'application/json' } }); }
 }
 
 // ---------- signing ----------

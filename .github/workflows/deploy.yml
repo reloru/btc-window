@@ -17,6 +17,10 @@ jobs:
           secrets: |
             KALSHI_API_KEY_ID
             KALSHI_PRIVATE_KEY
+            POLYMARKET_US_KEY_ID
+            POLYMARKET_US_SECRET_KEY
         env:
           KALSHI_API_KEY_ID: ${{ secrets.KALSHI_API_KEY_ID }}
           KALSHI_PRIVATE_KEY: ${{ secrets.KALSHI_PRIVATE_KEY }}
+          POLYMARKET_US_KEY_ID: ${{ secrets.POLYMARKET_US_KEY_ID }}
+          POLYMARKET_US_SECRET_KEY: ${{ secrets.POLYMARKET_US_SECRET_KEY }}
