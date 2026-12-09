@@ -183,11 +183,11 @@ function render(){
   let mean, sd, locked = 0, n = 0;
   if (left <= 60){
     for (const x of samples) if (x.s > winStart && x.s <= now){locked += x.p; n++;}
-    const elapsed = 60 - left, remaining = left;
-    // fill any gap in locked seconds with current price
-    const lockedSum = locked + Math.max(0, Math.round(elapsed) - n) * p;
-    mean = (lockedSum + p * remaining) / 60;
-    sd = sig == null ? null : sig * remaining ** 1.5 / (60 * Math.sqrt(3));
+    // 60 one-second values: n already recorded, the rest (60 - n) still to come at ~current price
+    const rest = Math.max(0, 60 - n);
+    mean = (locked + p * rest) / 60;
+    sd = sig == null ? null : sig * left ** 1.5 / (60 * Math.sqrt(3));
+    const elapsed = n;
     $('projLbl').textContent = 'Projected settlement (60-s average, locking now)';
     $('lockInfo').textContent = `${Math.round(elapsed)}s of 60 locked · locked part avg $${n ? fmt(locked / n) : '—'}`;
   } else {
