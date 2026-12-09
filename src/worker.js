@@ -38,7 +38,7 @@ async function kalshiGet(env, path) {           // path like /trade-api/v2/marke
 }
 async function kalshiProxy(url, env) {
   const p = url.searchParams.get('p') || '/trade-api/v2/markets?series_ticker=KXBTC15M&status=open';
-  if (!/^\/trade-api\/v2\/(markets|series|events|cfbenchmarks)(\/|\?|$)/.test(p)) return new Response('{"error":"path not allowed"}', { status: 400, headers: { 'content-type': 'application/json' } });
+  if (!/^\/trade-api\/v2\/(markets|series|events|cfbenchmarks|exchange|live_data)(\/|\?|$)/.test(p)) return new Response('{"error":"path not allowed"}', { status: 400, headers: { 'content-type': 'application/json' } });
   const hit = cache.get(p);
   if (hit && Date.now() - hit.at < 1000) return new Response(hit.body, { status: hit.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
   try { const r = await kalshiGet(env, p); cache.set(p, { at: Date.now(), ...r }); return new Response(r.body, { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
