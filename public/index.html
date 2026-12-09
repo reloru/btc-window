@@ -383,15 +383,15 @@ function pmRender(){
     + `<div style="text-align:right"><div class="dim">Up bid/ask · Down bid/ask</div><div class="mid"><span class="up">${ub ?? '—'}/${ua ?? '—'}¢</span> · <span class="dn">${db ?? '—'}/${da ?? '—'}¢</span></div></div></div>`;
   if (!open) html += `<div class="dn" style="margin-top:6px">Book state: ${String(b.state || d.status).replace(/^MARKET_(STATE|STATUS)_/, '').toLowerCase()}</div>`;
   const pu = P.end === d.end ? puFor(d.priceToBeat) : null;
-  if (pu == null || ua == null || da == null) html += `<div class="dim" style="margin-top:6px">Edge: ${d.priceToBeat == null ? 'waiting for target' : 'waiting for projection'}</div>`;
+  if (pu == null || (ua == null && da == null)) html += `<div class="dim" style="margin-top:6px">Edge: ${d.priceToBeat == null ? 'waiting for target' : pu == null ? 'waiting for projection' : 'no offers on either side'}</div>`;
   else {
-    const eu = pu * 100 - ua - pmFee(ua, th), ed = (1 - pu) * 100 - da - pmFee(da, th);
-    html += `<div style="margin-top:6px">Edge after taker fee · buy Up at ${ua}¢: ${edgeHtml(eu)} · buy Down at ${da}¢: ${edgeHtml(ed)}</div>`
-      + `<div class="dim">Fair ${Math.round(pu * 100)}¢ / ${Math.round((1 - pu) * 100)}¢ · fee ${pmFee(ua, th).toFixed(1)}¢ / ${pmFee(da, th).toFixed(1)}¢ per contract (Θ ${th}, rounded per fill) · depth ${b.bidShares ?? '—'} bid / ${b.askShares ?? '—'} ask shares</div>`;
+    const side = (c, fair) => c == null ? '<span class="dim">no offers</span>' : `at ${c}¢: ${edgeHtml(fair - c - pmFee(c, th))}`;
+    html += `<div style="margin-top:6px">Edge after taker fee · buy Up ${side(ua, pu * 100)} · buy Down ${side(da, (1 - pu) * 100)}</div>`
+      + `<div class="dim">Fair ${Math.round(pu * 100)}¢ / ${Math.round((1 - pu) * 100)}¢ · fee Θ·p·(1−p), Θ ${th}, rounded per fill · depth ${b.bidShares ?? '—'} bid / ${b.askShares ?? '—'} ask shares</div>`;
     const km = K.cur;                 // same window on Kalshi: compare all-in cost per contract
     if (km && Math.round(new Date(km.close_time).getTime() / 1000) === d.end && +km.floor_strike === d.priceToBeat){
       const ya = usd(km.yes_ask_dollars), na = usd(km.no_ask_dollars);
-      if (ya != null && na != null){
+      if (ya != null && na != null && ua != null && da != null){
         const ku = ya + takerFee(ya), kd = na + takerFee(na), pmu = ua + pmFee(ua, th), pmd = da + pmFee(da, th);
         html += `<div style="margin-top:6px">All-in cost · Up: Kalshi ${ku.toFixed(1)}¢ vs PM ${pmu.toFixed(1)}¢ → <b>${ku <= pmu ? 'Kalshi' : 'Polymarket'}</b> · Down: Kalshi ${kd.toFixed(1)}¢ vs PM ${pmd.toFixed(1)}¢ → <b>${kd <= pmd ? 'Kalshi' : 'Polymarket'}</b></div>`;
         if (ua + na < 100 - 1e-9 || ya + da < 100 - 1e-9) html += `<div class="up">Cross-venue: Up+Down asks sum below 100¢ before fees (${Math.min(ua + na, ya + da).toFixed(1)}¢)</div>`;
