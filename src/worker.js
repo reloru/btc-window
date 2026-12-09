@@ -307,23 +307,30 @@ export class FeedV2 {
     } finally { this.pmConnecting = false; }
   }
 
-  pmResub() {                        // subscribe the new slug set, then drop the old subscription
-    const slugs = this.pmSlugs(), key = slugs.join(',');
-    if (this.pmSub && this.pmSub.key === key) return;
-    const id = 'bbo-' + Date.now();
-    try {
-      this.pmUp.send(JSON.stringify({ subscribe: { request_id: id, subscription_type: 2, market_slugs: slugs } }));
-      if (this.pmSub) this.pmUp.send(JSON.stringify({ unsubscribe: { request_id: this.pmSub.id } }));
-    } catch (e) { this.pmSt.error = 'subscribe: ' + (e.message || e); return; }
-    this.pmSub = { id, key }; this.pmSt.slugs = slugs;
-    for (const k of Object.keys(this.pmBbo)) if (!slugs.includes(k)) delete this.pmBbo[k];
+  pmResub() {                        // one subscription per slug: a slug may only be subscribed once per connection
+    const want = new Set(this.pmSlugs()), subs = this.pmSub ||= new Map();
+    for (const [slug, id] of subs) if (!want.has(slug)) {
+      try { this.pmUp.send(JSON.stringify({ unsubscribe: { request_id: id } })); } catch (e) {}
+      subs.delete(slug); delete this.pmBbo[slug];
+    }
+    for (const slug of want) if (!subs.has(slug)) {
+      const id = 'bbo-' + slug;
+      try { this.pmUp.send(JSON.stringify({ subscribe: { request_id: id, subscription_type: 2, market_slugs: [slug] } })); subs.set(slug, id); }
+      catch (e) { this.pmSt.error = 'subscribe: ' + (e.message || e); }
+    }
+    this.pmSt.slugs = [...subs.keys()];
   }
 
   pmMsg(raw) {
     let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return; }
     this.pmSt.lastMsgAt = Date.now(); this.pmSt.msgs++;
     if (m.heartbeat) return;
-    if (m.error) { this.pmSt.error = 'polymarket: ' + (typeof m.error === 'string' ? m.error : JSON.stringify(m.error)); this.pmStatus(); return; }
+    if (m.error) {                   // failed subscribe (e.g. window not listed yet): forget it so the next alarm retries
+      const id = m.request_id || m.requestId || '';
+      if (id.startsWith('bbo-') && this.pmSub) this.pmSub.delete(id.slice(4));
+      this.pmSt.error = 'polymarket: ' + (typeof m.error === 'string' ? m.error : JSON.stringify(m.error)) + (id ? ` (${id})` : '');
+      this.pmStatus(); return;
+    }
     const d = m.marketDataLite || m.market_data_lite;
     if (!d) { if (!this.pmSt.other) this.pmSt.other = JSON.stringify(m).slice(0, 400); return; }
     if (!this.pmSt.sample) this.pmSt.sample = JSON.stringify(m).slice(0, 600);

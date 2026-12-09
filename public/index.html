@@ -144,7 +144,9 @@ function onBrti(r){ B.v = r.v; B.t = r.t; B.a = r.a; B.rx = Date.now(); const s 
 const PML = {live:{}, st:null};          // Polymarket live BBO pushed by the backend stream
 (function brtiConnect(delay = 1000){
   let ws; try{ ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); }catch(e){ setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); return; }
-  ws.onmessage = e => { let m; try{ m = JSON.parse(e.data) }catch(err){ return }
+  let lastRx = Date.now();                 // watchdog: a socket silent for 10 s is replaced (BRTI ticks arrive every second)
+  const wd = setInterval(() => { if (Date.now() - lastRx > 10000){ clearInterval(wd); ws.onclose = null; try{ ws.close() }catch(e){} brtiConnect(1000); } }, 2000);
+  ws.onmessage = e => { lastRx = Date.now(); let m; try{ m = JSON.parse(e.data) }catch(err){ return }
     if (m.status) B.status = m.status;
     if (m.type === 'hist'){ const list = m.d ? m.d.map(([t, v]) => ({t, v})) : (m.data || []); mergeHist(list);
       const r = m.last || (B.v == null ? list[list.length - 1] : null); if (r){ B.v = r.v; B.t = r.t; B.a = r.a ?? null; B.rx = Date.now(); } }
@@ -155,7 +157,7 @@ const PML = {live:{}, st:null};          // Polymarket live BBO pushed by the ba
     if (m.type === 'pmst') PML.st = m.st;
   };
   ws.onopen = () => { delay = 1000; };
-  ws.onclose = () => setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay);
+  ws.onclose = () => { clearInterval(wd); setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); };
   ws.onerror = () => { try{ ws.close() }catch(e){} };
 })();
 const brtiLive = () => B.v != null && Date.now() - B.rx < 5000;
