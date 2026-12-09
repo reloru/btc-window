@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0e1116">
+<title>BTC Window</title>
+<style>
+/* Live BRTI-style estimate for 5/15-min BTC windows: composite of exchange mids,
+   60-s settlement average, projection, P(Above), fair prices. */
+:root{--bg:#0e1116;--card:#171b22;--ink:#e8ecf2;--dim:#8b95a5;--up:#2ecc71;--dn:#ff5c5c;--acc:#f5a623}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,system-ui,sans-serif;
+ padding:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.card{background:var(--card);border-radius:14px;padding:14px;margin-top:10px}
+.big{font-size:clamp(34px,11vw,52px);font-weight:700;font-variant-numeric:tabular-nums;line-height:1.05}
+.mid{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.dim{color:var(--dim);font-size:13px}
+.up{color:var(--up)}.dn{color:var(--dn)}.acc{color:var(--acc)}
+input,select,button{font:16px system-ui;background:#0b0e13;color:var(--ink);border:1px solid #2a313c;border-radius:10px;padding:10px;min-height:44px}
+input{width:100%}button{background:#222a35}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:14px}
+td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:right}
+.bar{height:10px;border-radius:5px;background:#2a313c;overflow:hidden}.bar>i{display:block;height:100%;background:var(--up)}
+</style>
+</head>
+<body>
+<div class="row" style="justify-content:space-between">
+  <div><b>BTC Window</b> <span class="dim" id="clock"></span></div>
+  <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
+</div>
+
+<div class="card">
+  <div class="dim">Window ends <b id="end"></b> · <span id="left" class="acc"></span> left</div>
+  <label class="dim" for="tgt">DraftKings target</label>
+  <input id="tgt" inputmode="decimal" placeholder="e.g. 47503.11">
+</div>
+
+<div class="card">
+  <div class="dim" id="projLbl">Projected settlement (60-s average)</div>
+  <div class="big" id="proj">—</div>
+  <div class="mid" id="diff">enter target</div>
+  <div class="dim" id="lockInfo"></div>
+</div>
+
+<div class="grid">
+  <div class="card"><div class="dim">P(Above)</div><div class="big" id="pUp">—</div>
+    <div class="bar"><i id="pBar" style="width:50%"></i></div></div>
+  <div class="card"><div class="dim">Fair prices</div>
+    <div class="mid">Above <span id="fUp">—</span></div>
+    <div class="mid">Below <span id="fDn">—</span></div>
+    <div class="dim">Bet only if DK is well below fair</div></div>
+</div>
+
+<div class="card">
+  <div class="row" style="justify-content:space-between">
+    <div><div class="dim">Index estimate (now)</div><div class="mid" id="comp">—</div></div>
+    <div style="text-align:right"><div class="dim">Volatility</div><div class="mid" id="vol">—</div></div>
+  </div>
+  <table id="venues"></table>
+  <div class="dim" style="margin-top:6px">Crypto.com − estimate = <b id="cdcPrem">—</b> (compare with DK "Live Price" − BRTI ≈ +$30)</div>
+</div>
+
+<div class="card">
+  <label class="dim" for="cal">Calibration: BRTI − estimate ($). Read cfbenchmarks.com once, enter the gap.</label>
+  <div class="row"><input id="cal" inputmode="decimal" value="0" style="flex:1"><button id="calBtn">Save</button></div>
+  <div class="dim" style="margin-top:6px">Estimate = median of Coinbase, Kraken, Bitstamp, Crypto.com mid prices (all BRTI exchanges). It is not BRTI itself; check it against Kalshi results now and then.</div>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const fmt = (x, d = 2) => x == null || !isFinite(x) ? '—' : x.toLocaleString('en-US', {minimumFractionDigits: d, maximumFractionDigits: d});
+const store = {get(k, d){try{const v = localStorage.getItem(k); return v == null ? d : v}catch(e){return d}}, set(k, v){try{localStorage.setItem(k, v)}catch(e){}}};
+
+// ---------- venue feeds ----------
+const V = {coinbase:{n:'Coinbase'}, kraken:{n:'Kraken'}, bitstamp:{n:'Bitstamp'}, cdc:{n:'Crypto.com'}};
+function setMid(k, bid, ask){bid = +bid; ask = +ask; if (bid > 0 && ask > 0 && ask >= bid){V[k].mid = (bid + ask) / 2; V[k].t = Date.now();}}
+
+function connect(k, url, onOpen, onMsg, delay = 1000){
+  let ws;
+  try{ws = new WebSocket(url)}catch(e){setTimeout(() => connect(k, url, onOpen, onMsg, Math.min(delay * 2, 30000)), delay); return;}
+  ws.onopen = () => {delay = 1000; onOpen(ws);};
+  ws.onmessage = e => {try{onMsg(JSON.parse(e.data), ws)}catch(err){}};
+  ws.onclose = () => setTimeout(() => connect(k, url, onOpen, onMsg, Math.min(delay * 2, 30000)), delay);
+  ws.onerror = () => {try{ws.close()}catch(e){}};
+}
+
+connect('coinbase', 'wss://ws-feed.exchange.coinbase.com',
+  ws => ws.send(JSON.stringify({type:'subscribe', product_ids:['BTC-USD'], channels:['ticker']})),
+  m => {if (m.type === 'ticker') setMid('coinbase', m.best_bid, m.best_ask)});
+
+connect('kraken', 'wss://ws.kraken.com/v2',
+  ws => ws.send(JSON.stringify({method:'subscribe', params:{channel:'ticker', symbol:['BTC/USD']}})),
+  m => {if (m.channel === 'ticker' && m.data && m.data[0]) setMid('kraken', m.data[0].bid, m.data[0].ask)});
+
+connect('bitstamp', 'wss://ws.bitstamp.net',
+  ws => ws.send(JSON.stringify({event:'bts:subscribe', data:{channel:'order_book_btcusd'}})),
+  m => {if (m.event === 'data' && m.data && m.data.bids && m.data.bids[0] && m.data.asks && m.data.asks[0]) setMid('bitstamp', m.data.bids[0][0], m.data.asks[0][0])});
+
+connect('cdc', 'wss://stream.crypto.com/exchange/v1/market',
+  ws => setTimeout(() => {try{ws.send(JSON.stringify({id:1, method:'subscribe', params:{channels:['ticker.BTC_USD']}, nonce:Date.now()}))}catch(e){}}, 1000),
+  (m, ws) => {
+    if (m.method === 'public/heartbeat'){ws.send(JSON.stringify({id:m.id, method:'public/respond-heartbeat'})); return;}
+    const d = m.result && m.result.data && m.result.data[0];
+    if (d) setMid('cdc', d.b, d.k);
+  });
+
+// ---------- index estimate, samples, volatility ----------
+let cal = +store.get('cal', '0') || 0;
+$('cal').value = cal;
+$('calBtn').onclick = () => {cal = +$('cal').value || 0; store.set('cal', String(cal));};
+
+function composite(){
+  const now = Date.now();
+  const mids = Object.values(V).filter(v => v.mid && now - v.t < 10000).map(v => v.mid).sort((a, b) => a - b);
+  if (!mids.length) return null;
+  const h = mids.length >> 1;
+  const med = mids.length % 2 ? mids[h] : (mids[h - 1] + mids[h]) / 2;
+  return med + cal;
+}
+
+const samples = [];              // {s: unix second, p: price}
+function sampleTick(){
+  const s = Math.floor(Date.now() / 1000), p = composite();
+  if (p != null && (!samples.length || samples[samples.length - 1].s !== s)) samples.push({s, p});
+  while (samples.length && samples[0].s < s - 900) samples.shift();
+}
+
+function sigmaPerSqrtSec(){       // std dev of 1-s changes over the last 10 min
+  const r = [];
+  for (let i = 1; i < samples.length; i++){
+    const dt = samples[i].s - samples[i - 1].s;
+    if (dt > 0 && dt <= 5 && samples[i].s > samples[samples.length - 1].s - 600) r.push((samples[i].p - samples[i - 1].p) / Math.sqrt(dt));
+  }
+  if (r.length < 30) return null;
+  const m = r.reduce((a, b) => a + b, 0) / r.length;
+  return Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1));
+}
+
+function normCdf(z){             // Abramowitz-Stegun 7.1.26
+  const t = 1 / (1 + 0.3275911 * Math.abs(z) / Math.SQRT2);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-(z * z) / 2);
+  return z >= 0 ? (1 + y) / 2 : (1 - y) / 2;
+}
+
+// ---------- window math ----------
+const lenSel = $('len');
+lenSel.value = store.get('len', '5');
+lenSel.onchange = () => {store.set('len', lenSel.value); $('tgt').value = '';};
+let lastEnd = 0;
+
+function render(){
+  sampleTick();
+  const nowMs = Date.now(), now = nowMs / 1000, L = +lenSel.value * 60;
+  const end = Math.ceil(now / L) * L, left = end - now;
+  if (lastEnd && end !== lastEnd){$('tgt').value = '';}
+  lastEnd = end;
+
+  $('clock').textContent = new Date(nowMs).toLocaleTimeString();
+  $('end').textContent = new Date(end * 1000).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+  $('left').textContent = `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}`;
+
+  const p = composite(), sig = sigmaPerSqrtSec();
+  $('comp').textContent = p == null ? 'connecting…' : '$' + fmt(p);
+  $('vol').textContent = sig == null ? 'warming up' : `±$${fmt(sig * 60 ** 0.5, 0)}/min`;
+
+  // venue table
+  $('venues').innerHTML = Object.values(V).map(v => {
+    const ok = v.mid && nowMs - v.t < 10000, d = ok && p != null ? v.mid + cal - p : null;
+    return `<tr><td>${v.n}</td><td>${ok ? '$' + fmt(v.mid) : '<span class="dim">no data</span>'}</td><td class="${d > 0 ? 'up' : d < 0 ? 'dn' : ''}">${d == null ? '' : (d >= 0 ? '+' : '') + fmt(d)}</td></tr>`;
+  }).join('');
+  $('cdcPrem').textContent = V.cdc.mid && p != null && nowMs - V.cdc.t < 10000 ? (V.cdc.mid + cal - p >= 0 ? '+$' : '−$') + fmt(Math.abs(V.cdc.mid + cal - p)) : '—';
+
+  if (p == null){return;}
+
+  // settlement = mean of the 60 one-second values in (end-60, end]
+  const winStart = end - 60;
+  let mean, sd, locked = 0, n = 0;
+  if (left <= 60){
+    for (const x of samples) if (x.s > winStart && x.s <= now){locked += x.p; n++;}
+    const elapsed = 60 - left, remaining = left;
+    // fill any gap in locked seconds with current price
+    const lockedSum = locked + Math.max(0, Math.round(elapsed) - n) * p;
+    mean = (lockedSum + p * remaining) / 60;
+    sd = sig == null ? null : sig * remaining ** 1.5 / (60 * Math.sqrt(3));
+    $('projLbl').textContent = 'Projected settlement (60-s average, locking now)';
+    $('lockInfo').textContent = `${Math.round(elapsed)}s of 60 locked · locked part avg $${n ? fmt(locked / n) : '—'}`;
+  } else {
+    mean = p;
+    sd = sig == null ? null : sig * Math.sqrt(left - 40); // free move until end-60, then averaged minute
+    $('projLbl').textContent = 'Projected settlement (averaging starts in final minute)';
+    $('lockInfo').textContent = `Averaging window opens in ${Math.ceil(left - 60)}s`;
+  }
+  $('proj').textContent = '$' + fmt(mean);
+
+  const tgt = parseFloat(($('tgt').value || '').replace(/[$,]/g, ''));
+  if (!isFinite(tgt)){
+    $('diff').textContent = 'enter target'; $('diff').className = 'mid dim';
+    $('pUp').textContent = '—'; $('fUp').textContent = '—'; $('fDn').textContent = '—'; return;
+  }
+  const d = mean - tgt;
+  $('diff').textContent = `${d >= 0 ? '+' : '−'}$${fmt(Math.abs(d))} ${d >= 0 ? 'above' : 'below'} target`;
+  $('diff').className = 'mid ' + (d >= 0 ? 'up' : 'dn');
+
+  let pu = null;
+  if (sd != null) pu = sd < 1e-6 ? (d > 0 ? 1 : 0) : normCdf(d / sd);
+  $('pUp').textContent = pu == null ? '…' : Math.round(pu * 100) + '%';
+  $('pBar').style.width = (pu == null ? 50 : pu * 100) + '%';
+  $('fUp').textContent = pu == null ? '—' : Math.max(1, Math.min(99, Math.round(pu * 100))) + '¢';
+  $('fDn').textContent = pu == null ? '—' : Math.max(1, Math.min(99, Math.round((1 - pu) * 100))) + '¢';
+}
+
+$('tgt').oninput = render;
+setInterval(render, 250);
+render();
+}
+</script>
+</body>
+</html>
