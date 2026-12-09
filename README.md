@@ -47,3 +47,11 @@ The deploy workflow uploads the `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY` rep
 - **Rules.** The market resolves Yes if the 60-s BRTI average before close is greater than or equal to the target (`strike_type: greater_or_equal`), with the value rounded to 2 decimals. `settlement_timer_seconds` is 1, and settlement landed about 6 s after close.
 - **Kalshi's chart.** `GET /live_data/events/{event}` (type `crypto`) plots the rolling 60-s BRTI average over (t−60s, t]; it matched 3,598 points within 0.1¢ on average. In the hour checked it was on average $20 and at most $306 away from BRTI spot (during a $382 one-minute drop). The Kalshi card shows that chart value and its gap to BRTI.
 - **Exchange status.** `GET /exchange/status` is polled every 30 s, and the card shows a banner when `trading_active` is false. Scheduled maintenance is Thursday 3–5 AM ET.
+
+## Installable app and service worker
+
+- `public/manifest.webmanifest` and the icons (`icon-192.png`, `icon-512.png`, 180-px `apple-touch-icon.png`) make the page installable. On iPhone: Safari → Share → Add to Home Screen. The app opens standalone with a translucent dark status bar, and the body padding uses the safe-area insets so content clears the notch and home bar.
+- `public/pwa.js` registers `public/sw.js` as `/sw.js?v=<buildN>`, where `buildN` is the deploy run number reported by `/api/status`. Each deploy therefore installs a new worker with its own cache (`btcw-static-<buildN>`), and activating it deletes the older caches.
+- The worker does not handle `/api/*` at all (no `respondWith`, nothing cached), so REST polls, `/api/status` and the `/api/ws` socket always go to the network. WebSocket connections never pass through a service worker.
+- HTML is network-first; the cached copy is served only when the request fails (offline). Static files are served from the versioned cache.
+- While a new worker is waiting, the page shows **Update available – tap to reload**. Tapping activates it and reloads once. `pwa.js` checks for a newer deploy on load, when the app returns to the foreground, and every 10 minutes while visible.
