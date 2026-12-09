@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v5</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v6</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -63,6 +63,11 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
   </div>
   <div class="dim" id="brtiInfo" style="margin:4px 0">BRTI via Kalshi: connecting…</div><table id="venues"></table>
   <div class="dim" style="margin-top:6px">Crypto.com − index = <b id="cdcPrem">—</b> (compare with DK "Live Price" − BRTI ≈ +$30)</div>
+</div>
+
+<div class="card">
+  <div class="dim">Target check: which BRTI value matches DK's target for this window</div>
+  <table id="tchk"><tr><td class="dim">Type DK's target above</td></tr></table>
 </div>
 
 <div class="card">
@@ -230,7 +235,20 @@ function render(){
   }
   $('proj').textContent = '$' + fmt(mean);
 
-  let tgt = parseFloat(($('tgt').value || '').replace(/[$,]/g, ''));
+  const typed = parseFloat(($('tgt').value || '').replace(/[$,]/g, ''));
+  {                                  // compare DK's typed target with candidate BRTI values at window open
+    const ws = end - L, at = s0 => samples.find(x => x.s === s0), avg = (a, b) => { let t = 0, c = 0; for (const x of samples) if (x.s > a && x.s <= b){t += x.p; c++;} return c >= 0.75 * (b - a) ? t / c : null; };
+    const near = s0 => { for (let k = 0; k <= 2; k++){ const x = at(s0 - k); if (x) return x.p; } return null; };
+    const cands = [
+      ['Spot at open', near(ws)],
+      ['60-s avg ending at open', avg(ws - 60, ws)],
+      ['30-s avg ending at open', avg(ws - 30, ws)],
+      ['60-s avg ending 1 min after open', now >= ws + 60 ? avg(ws, ws + 60) : null],
+      ['Spot 1 min before open', near(ws - 60)]];
+    $('tchk').innerHTML = cands.map(([n, v]) => `<tr><td>${n}</td><td>${v == null ? '—' : '$' + fmt(v)}</td><td class="${isFinite(typed) && v != null ? (Math.abs(typed - v) < 1 ? 'up' : '') : ''}">${isFinite(typed) && v != null ? (typed - v >= 0 ? '+' : '−') + '$' + fmt(Math.abs(typed - v)) : ''}</td></tr>`).join('')
+      + `<tr><td class="dim" colspan="3">Window opened ${new Date(ws * 1000).toLocaleTimeString()} · last column = DK target − candidate</td></tr>`;
+  }
+  let tgt = typed;
   let tgtNote = '';
   if (!isFinite(tgt)){             // estimate DK's target: 60-s average just before window start
     const ws = end - L; let sum = 0, cnt = 0;
