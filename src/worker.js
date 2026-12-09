@@ -14,14 +14,14 @@ export default {
     if (url.pathname === '/api/pmcheck') return pmCheck(url, env);
     if (url.pathname.startsWith('/api/')) {
       const stub = env.FEED2.get(env.FEED2.idFromName('brti'));
-      const fwd = new Request(req); fwd.headers.set('x-build', env.BUILD || '');
+      const fwd = new Request(req); fwd.headers.set('x-build', env.BUILD || ''); fwd.headers.set('x-build-n', env.BUILD_N || '');
       return stub.fetch(fwd);
     }
     return env.ASSETS.fetch(req);
   },
   // every minute: keep the BRTI feed connected so history always covers the current window
   async scheduled(evt, env, ctx) {
-    ctx.waitUntil(env.FEED2.get(env.FEED2.idFromName('brti')).fetch('https://feed/api/status', { headers: { 'x-build': env.BUILD || '' } }));
+    ctx.waitUntil(env.FEED2.get(env.FEED2.idFromName('brti')).fetch('https://feed/api/status', { headers: { 'x-build': env.BUILD || '', 'x-build-n': env.BUILD_N || '' } }));
   }
 };
 
@@ -171,13 +171,15 @@ export class FeedV2 {
 
   async fetch(req) {
     const url = new URL(req.url);
-    const b = req.headers.get('x-build');           // a newer deploy forwarded this request: restart on the new code
-    if (b && this.env.BUILD && b !== this.env.BUILD) { this.state.abort('new build ' + b); }
+    // restart on new code only when a NEWER deploy forwarded this request. During a rollout old and new Worker
+    // copies both forward; comparing the run number (not just "different SHA") stops the object restart-flapping.
+    const n = +req.headers.get('x-build-n') || 0, own = +this.env.BUILD_N || 0;
+    if (n > own) { this.state.abort('new build #' + n); }
     if (url.pathname === '/api/status') {
       this.touch(); this.ensureUp();
       for (let i = 0; i < 30 && !this.buf.length && !this.status.error; i++) await new Promise(r => setTimeout(r, 200));
       this.pmEnsure();
-      return this.json({ ...this.status, build: this.env.BUILD || null, clients: this.clients.size, history: this.buf.length, last: this.buf[this.buf.length - 1] || null, pm: { ...this.pmSt, bbo: Object.values(this.pmBbo) } });
+      return this.json({ ...this.status, build: this.env.BUILD || null, buildN: +this.env.BUILD_N || null, clients: this.clients.size, history: this.buf.length, last: this.buf[this.buf.length - 1] || null, pm: { ...this.pmSt, bbo: Object.values(this.pmBbo) } });
     }
     if (url.pathname === '/api/ws') {
       if (req.headers.get('Upgrade') !== 'websocket') return this.json({ error: 'expected websocket' }, 426);
