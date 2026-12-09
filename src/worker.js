@@ -88,6 +88,10 @@ async function pmCheck(url, env) {
 }
 // current BTC up/down window on Polymarket US: market terms + BBO + previous window, one call
 const PM_H = { '5m': 300, '15m': 900, '1h': 3600 };
+// Kalshi KXBTC15M ticker for a window closing at closeSec: close time in US Eastern, e.g. KXBTC15M-26DEC091330-30
+const ET_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: '2-digit', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const kTicker = closeSec => { const p = Object.fromEntries(ET_FMT.formatToParts(new Date(closeSec * 1000)).map(x => [x.type, x.value])); return `KXBTC15M-${p.year}${p.month.toUpperCase()}${p.day}${p.hour}${p.minute}-${p.minute}`; };
+const kCents = x => x == null || x === '' ? null : Math.round(parseFloat(x) * 1000) / 10;
 const pmSlug = (h, t) => { const d = new Date(t * 1000), z = n => String(n).padStart(2, '0'); return `cpc-btc-updown-${h}-${d.getUTCFullYear()}-${z(d.getUTCMonth() + 1)}-${z(d.getUTCDate())}-${z(d.getUTCHours())}${z(d.getUTCMinutes())}z`; };
 // gateway edge-caches GETs (incl. 404s) for 30 s; a unique query param forces a fresh read.
 // ttl(j) lets settled/stamped data stay cached longer so only the BBO is polled hard.
@@ -165,6 +169,9 @@ export class FeedV2 {
     // Polymarket US markets stream: live BBO for current + next BTC up/down windows
     this.pmUp = null; this.pmConnecting = false; this.pmRetry = 1000; this.pmSub = null; this.pmBbo = {};
     this.pmSt = { connected: false, error: null, connects: 0, msgs: 0, lastMsgAt: null, lastBboAt: null, slugs: [] };
+    // Kalshi ticker channel (best bid/ask, 1-s flush) on the same Kalshi socket as BRTI
+    this.kSid = null; this.kPending = false; this.kSubs = new Set(); this.kBbo = {}; this.kCmd = 101;
+    this.kSt = { sid: null, error: null, markets: [], lastAt: null, msgs: 0 };
   }
 
   json(o, code = 200) { return new Response(JSON.stringify(o), { status: code, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
@@ -179,7 +186,7 @@ export class FeedV2 {
       this.touch(); this.ensureUp();
       for (let i = 0; i < 30 && !this.buf.length && !this.status.error; i++) await new Promise(r => setTimeout(r, 200));
       this.pmEnsure();
-      return this.json({ ...this.status, build: this.env.BUILD || null, buildN: +this.env.BUILD_N || null, clients: this.clients.size, history: this.buf.length, last: this.buf[this.buf.length - 1] || null, pm: { ...this.pmSt, bbo: Object.values(this.pmBbo) } });
+      return this.json({ ...this.status, build: this.env.BUILD || null, buildN: +this.env.BUILD_N || null, clients: this.clients.size, history: this.buf.length, last: this.buf[this.buf.length - 1] || null, pm: { ...this.pmSt, bbo: Object.values(this.pmBbo) }, kalshiTicker: { ...this.kSt, bbo: Object.values(this.kBbo) } });
     }
     if (url.pathname === '/api/ws') {
       if (req.headers.get('Upgrade') !== 'websocket') return this.json({ error: 'expected websocket' }, 426);
@@ -187,6 +194,7 @@ export class FeedV2 {
       server.accept(); this.clients.add(server);
       server.send(JSON.stringify({ type: 'hist', d: this.buf.map(r => [r.t, r.v]), last: this.buf[this.buf.length - 1] || null, status: this.status }));
       server.send(JSON.stringify({ type: 'pmAll', d: Object.values(this.pmBbo), st: this.pmSt }));
+      server.send(JSON.stringify({ type: 'kAll', d: Object.values(this.kBbo), st: this.kSt }));
       const drop = () => { this.clients.delete(server); this.touch(); };
       server.addEventListener('close', drop); server.addEventListener('error', drop);
       this.touch(); this.ensureUp(); this.pmEnsure();
@@ -237,6 +245,7 @@ export class FeedV2 {
       try { ws.close(1000, 'stalled') } catch (e) {}
     }
     await this.pmEnsure();
+    this.kResub();
     if (this.hasGap()) await this.backfill();
     await this.state.storage.setAlarm(Date.now() + 10000);
   }
@@ -257,10 +266,12 @@ export class FeedV2 {
       if (!ws) throw new Error(`upgrade refused: HTTP ${resp.status} ${(await resp.text()).slice(0, 300)}`);
       ws.accept(); this.up = ws; this.status.connected = true; this.status.error = null; this.status.connects++; this.retry = 1000;
       ws.send(JSON.stringify({ id: 1, cmd: 'subscribe', params: { channels: ['cfbenchmarks_value'], index_ids: ['BRTI'] } }));
+      this.kSid = null; this.kPending = false; this.kSubs = new Set(); this.kCmd = 101; this.kResub();
       ws.addEventListener('message', e => this.onMsg(e.data));
       const gone = () => {
         if (this.up !== ws) return;
         this.up = null; this.status.connected = false; this.status.subscribed = false;
+        this.kSid = null; this.kPending = false; this.kSubs = new Set(); this.kSt.sid = null;
         this.broadcast({ type: 'status', status: this.status });
         setTimeout(() => this.ensureUp(), this.retry), this.retry = Math.min(this.retry * 2, 30000);
       };
@@ -349,8 +360,43 @@ export class FeedV2 {
     }, 250);
   }
 
+  kResub() {                         // ticker subscription for the current and next KXBTC15M windows
+    if (!this.up) return;
+    const L = 900, close = (Math.floor(Date.now() / 1000 / L) + 1) * L, want = [kTicker(close), kTicker(close + L)];
+    try {
+      if (this.kSid == null) {
+        if (this.kPending) return;
+        this.up.send(JSON.stringify({ id: this.kCmd++, cmd: 'subscribe', params: { channels: ['ticker'], market_tickers: want, send_initial_snapshot: true } }));
+        this.kPending = true; this.kSubs = new Set(want);
+      } else {
+        const add = want.filter(t => !this.kSubs.has(t)), del = [...this.kSubs].filter(t => !want.includes(t));
+        // add before delete: removing a filter's last market would switch the subscription to ALL markets
+        if (add.length) this.up.send(JSON.stringify({ id: this.kCmd++, cmd: 'update_subscription', params: { sid: this.kSid, market_tickers: add, action: 'add_markets', send_initial_snapshot: true } }));
+        if (del.length) this.up.send(JSON.stringify({ id: this.kCmd++, cmd: 'update_subscription', params: { sid: this.kSid, market_tickers: del, action: 'delete_markets' } }));
+        for (const t of add) this.kSubs.add(t);
+        for (const t of del) { this.kSubs.delete(t); delete this.kBbo[t]; }
+      }
+    } catch (e) { this.kSt.error = 'subscribe: ' + (e.message || e); }
+    this.kSt.markets = [...this.kSubs];
+  }
+
   onMsg(raw) {
     let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return; }
+    if (m.type === 'ticker' && m.msg) {
+      const t = m.msg, rec = { ticker: t.market_ticker, yb: kCents(t.yes_bid_dollars), ya: kCents(t.yes_ask_dollars),
+        ybs: t.yes_bid_size_fp != null ? +t.yes_bid_size_fp : null, yas: t.yes_ask_size_fp != null ? +t.yes_ask_size_fp : null,
+        last: kCents(t.price_dollars), ts: t.ts_ms || null, t: Date.now() };
+      if (!rec.ticker) return;
+      this.kBbo[rec.ticker] = rec; this.kSt.lastAt = rec.t; this.kSt.msgs++; this.kSt.error = null;
+      this.broadcast({ type: 'k', ...rec }); return;
+    }
+    if (m.type === 'subscribed' && m.msg && m.msg.channel === 'ticker') { this.kSid = m.msg.sid; this.kSt.sid = m.msg.sid; this.kPending = false; return; }
+    if (m.type === 'ok') return;
+    if (m.type === 'error' && m.id >= 101) {       // ticker command failed: start the ticker subscription over on the next alarm
+      this.kSt.error = JSON.stringify(m.msg);
+      if (this.kSid == null) { this.kPending = false; this.kSubs = new Set(); }
+      return;
+    }
     if (m.type === 'subscribed') { this.status.subscribed = true; this.broadcast({ type: 'status', status: this.status }); return; }
     if (m.type === 'error') { this.status.error = 'kalshi: ' + JSON.stringify(m.msg); this.broadcast({ type: 'status', status: this.status }); return; }
     if (m.type !== 'cfbenchmarks_value' || !m.msg || m.msg.index_id !== 'BRTI') return;

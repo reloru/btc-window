@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v14</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v15</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -141,7 +141,8 @@ function onBrti(r){ B.v = r.v; B.t = r.t; B.a = r.a; B.rx = Date.now(); const s 
   const last = samples[samples.length - 1];
   if (last && last.s === s){ last.p = r.v; last.b = true; } else if (!last || s > last.s) samples.push({s, p:r.v, b:true});
 }
-const PML = {live:{}, st:null};          // Polymarket live BBO pushed by the backend stream
+const PML = {live:{}, st:null};
+const KL = {live:{}, st:null};            // Kalshi live ticker (best bid/ask) pushed by the backend          // Polymarket live BBO pushed by the backend stream
 (function brtiConnect(delay = 1000){
   let ws; try{ ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); }catch(e){ setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); return; }
   let lastRx = Date.now();                 // watchdog: a socket silent for 10 s is replaced (BRTI ticks arrive every second)
@@ -155,6 +156,8 @@ const PML = {live:{}, st:null};          // Polymarket live BBO pushed by the ba
     if (m.type === 'pm') PML.live[m.slug] = m;
     if (m.type === 'pmBatch') for (const r of m.d || []) PML.live[r.slug] = r;
     if (m.type === 'pmst') PML.st = m.st;
+    if (m.type === 'kAll'){ KL.live = {}; for (const r of m.d || []) KL.live[r.ticker] = r; KL.st = m.st; }
+    if (m.type === 'k') KL.live[m.ticker] = m;
   };
   ws.onopen = () => { delay = 1000; };
   ws.onclose = () => { clearInterval(wd); setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); };
@@ -331,7 +334,14 @@ const P = {mean:null, sd:null, end:0, L:0};
 const puFor = t => P.end === 0 || P.sd == null || !isFinite(t) ? null : P.sd < 1e-6 ? (P.mean >= t ? 1 : 0) : normCdf((P.mean - t) / P.sd);
 const edgeHtml = e => `<b class="${e > 0 ? 'up' : 'dn'}">${e >= 0 ? '+' : '−'}${Math.abs(e).toFixed(1)}¢</b>`;
 const takerFee = c => 7 * (c / 100) * (1 - c / 100);   // cents per contract, before Kalshi rounds each order up to the next cent
-const usd = x => x == null || x === '' ? null : Math.round(parseFloat(x) * 100);
+const usd = x => x == null || x === '' ? null : Math.round(parseFloat(x) * 1000) / 10;   // cents, 0.1¢ (deci-cent price grid)
+// Kalshi quotes: live ticker stream from the backend while its Kalshi socket is up, else the REST snapshot (cached, can lag seconds)
+const r1 = x => Math.round(x * 10) / 10;
+const kq = m => {
+  const l = B.status && B.status.connected ? KL.live[m.ticker] : null;
+  if (l && (l.yb != null || l.ya != null)) return {yb: l.yb, ya: l.ya, nb: l.ya == null ? null : r1(100 - l.ya), na: l.yb == null ? null : r1(100 - l.yb), live: true};
+  return {yb: usd(m.yes_bid_dollars), ya: usd(m.yes_ask_dollars), nb: usd(m.no_bid_dollars), na: usd(m.no_ask_dollars), live: false};
+};
 let kBusy = false;
 async function kalshiPoll(){
   if (kBusy) return; kBusy = true;
@@ -353,10 +363,10 @@ async function kalshiLast(){
 function kalshiRender(){
   const el = $('kal'); const m = K.cur;
   if (!m){ el.textContent = K.err ? 'Kalshi error: ' + K.err : 'loading…'; return; }
-  const closes = new Date(m.close_time), yb = usd(m.yes_bid_dollars), ya = usd(m.yes_ask_dollars), nb = usd(m.no_bid_dollars), na = usd(m.no_ask_dollars);
+  const q = kq(m), closes = new Date(m.close_time), yb = q.yb, ya = q.ya, nb = q.nb, na = q.na;
   const lv = K.last && K.last.expiration_value ? parseFloat(K.last.expiration_value) : null, lt = K.last && K.last.floor_strike;
   el.innerHTML = `<div class="row" style="justify-content:space-between"><div><div class="dim">Target · closes ${closes.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</div><div class="mid">$${fmt(m.floor_strike)}</div></div>`
-    + `<div style="text-align:right"><div class="dim">Up bid/ask · Down bid/ask</div><div class="mid"><span class="up">${yb ?? '—'}/${ya ?? '—'}¢</span> · <span class="dn">${nb ?? '—'}/${na ?? '—'}¢</span></div></div></div>`
+    + `<div style="text-align:right"><div class="dim">Up bid/ask · Down bid/ask · ${q.live ? '<span class="up">live</span>' : 'REST'}</div><div class="mid"><span class="up">${yb ?? '—'}/${ya ?? '—'}¢</span> · <span class="dn">${nb ?? '—'}/${na ?? '—'}¢</span></div></div></div>`
     + (() => {
         const kEnd = Math.round(closes.getTime() / 1000), pu = P.end === kEnd ? puFor(+m.floor_strike) : null;
         if (pu == null || ya == null || na == null) return `<div class="dim" style="margin-top:6px">Edge vs Kalshi: shown when the selected window ends with this market (15 min, or the last 5 min of it)</div>`;
@@ -401,7 +411,7 @@ function pmRender(){
       + `<div class="dim">Fair ${Math.round(pu * 100)}¢ / ${Math.round((1 - pu) * 100)}¢ · fee Θ·p·(1−p), Θ ${th}, rounded per fill · depth ${b.bidShares ?? '—'} bid / ${b.askShares ?? '—'} ask shares</div>`;
     const km = K.cur;                 // same window on Kalshi: compare all-in cost per contract
     if (km && Math.round(new Date(km.close_time).getTime() / 1000) === d.end && +km.floor_strike === d.priceToBeat){
-      const ya = usd(km.yes_ask_dollars), na = usd(km.no_ask_dollars);
+      const kqq = kq(km), ya = kqq.ya, na = kqq.na;
       if (ya != null && na != null && ua != null && da != null){
         const ku = ya + takerFee(ya), kd = na + takerFee(na), pmu = ua + pmFee(ua, th), pmd = da + pmFee(da, th);
         html += `<div style="margin-top:6px">All-in cost · Up: Kalshi ${ku.toFixed(1)}¢ vs PM ${pmu.toFixed(1)}¢ → <b>${ku <= pmu ? 'Kalshi' : 'Polymarket'}</b> · Down: Kalshi ${kd.toFixed(1)}¢ vs PM ${pmd.toFixed(1)}¢ → <b>${kd <= pmd ? 'Kalshi' : 'Polymarket'}</b></div>`;
