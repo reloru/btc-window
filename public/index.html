@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v12</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v13</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -325,7 +325,9 @@ const puFor = t => P.end === 0 || P.sd == null || !isFinite(t) ? null : P.sd < 1
 const edgeHtml = e => `<b class="${e > 0 ? 'up' : 'dn'}">${e >= 0 ? '+' : '−'}${Math.abs(e).toFixed(1)}¢</b>`;
 const takerFee = c => 7 * (c / 100) * (1 - c / 100);   // cents per contract, before Kalshi rounds each order up to the next cent
 const usd = x => x == null || x === '' ? null : Math.round(parseFloat(x) * 100);
+let kBusy = false;
 async function kalshiPoll(){
+  if (kBusy) return; kBusy = true;
   try{
     const r = await fetch('/api/kalshi', {cache:'no-store'}); const j = await r.json();
     if (!r.ok) throw new Error(j.error || j.message || ('HTTP ' + r.status));
@@ -333,6 +335,7 @@ async function kalshiPoll(){
     K.cur = (j.markets || []).find(m => new Date(m.close_time).getTime() > nowMs && new Date(m.open_time).getTime() <= nowMs) || null;
     K.err = K.cur ? null : 'waiting for next Kalshi market';
   }catch(e){ K.err = String(e.message || e); }
+  kBusy = false;
 }
 async function kalshiLast(){
   try{
@@ -355,7 +358,7 @@ function kalshiRender(){
       })()
     + (lv != null ? `<div class="dim" style="margin-top:6px">Last settle (${new Date(K.last.close_time).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}): $${fmt(lv)} vs target $${fmt(lt)} → ${lv >= lt ? '<span class="up">Up</span>' : '<span class="dn">Down</span>'}</div>` : '');
 }
-kalshiPoll(); kalshiLast(); setInterval(kalshiPoll, 2000); setInterval(kalshiLast, 30000); setInterval(kalshiRender, 500);
+kalshiPoll(); kalshiLast(); setInterval(kalshiPoll, 1000); setInterval(kalshiLast, 30000); setInterval(kalshiRender, 250);
 
 // ---------- Polymarket US BTC up/down (5m / 15m / 1h) via backend ----------
 const PM = {d:null, err:null};
@@ -403,7 +406,7 @@ function pmRender(){
   el.innerHTML = html;
 }
 lenSel.addEventListener('change', () => { PM.d = null; pmPoll(); });
-pmPoll(); setInterval(pmPoll, 2000); setInterval(pmRender, 500);
+pmPoll(); setInterval(pmPoll, 1000); setInterval(pmRender, 250);
 
 $('tgt').oninput = render;
 setInterval(render, 250);
