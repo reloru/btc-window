@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v10</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v11</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -53,7 +53,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
   <div class="card"><div class="dim">Fair prices</div>
     <div class="mid">Above <span id="fUp">—</span></div>
     <div class="mid">Below <span id="fDn">—</span></div>
-    <div class="dim">Bet only if DK is well below fair</div></div>
+    <div class="dim" id="dkth">DK buy-if: type DK target</div></div>
 </div>
 
 <div class="card">
@@ -297,6 +297,13 @@ function render(){
   let pu = null;
   if (sd != null) pu = sd < 1e-6 ? (d >= 0 ? 1 : 0) : normCdf(d / sd);
   P.pu = pu; P.end = end; P.L = L; P.kalshi = tgtNote.includes('Kalshi target');
+  { // highest DK price worth paying: fair − DK fee (1¢ at 1–19¢/97–99¢, else 2¢) − 2¢ cushion for model error
+    const dkFee = c => (c <= 19 || c >= 97) ? 1 : 2;
+    const maxBuy = fc => { for (let c = 99; c >= 1; c--) if (fc - c - dkFee(c) >= 2) return c; return null; };
+    const mu = pu == null ? null : maxBuy(pu * 100), md = pu == null ? null : maxBuy((1 - pu) * 100);
+    const src = isFinite(typed) ? '' : ' · <span class="dn">using est. target, type DK’s</span>';
+    $('dkth').innerHTML = pu == null ? 'DK buy-if: —' : `DK buy-if ≤ <b class="up">Above ${mu ?? '—'}¢</b> · <b class="dn">Below ${md ?? '—'}¢</b><br>after DK fee + 2¢ cushion${src}`;
+  }
   $('pUp').textContent = pu == null ? '…' : Math.round(pu * 100) + '%';
   $('pBar').style.width = (pu == null ? 50 : pu * 100) + '%';
   $('fUp').textContent = pu == null ? '—' : Math.max(1, Math.min(99, Math.round(pu * 100))) + '¢';
