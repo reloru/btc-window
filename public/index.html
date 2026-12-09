@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v7</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v8</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -224,7 +224,7 @@ function render(){
   const winStart = end - 60;
   let mean, sd, locked = 0, n = 0;
   if (left <= 60){
-    for (const x of samples) if (x.s > winStart && x.s <= now){locked += x.p; n++;}
+    for (const x of samples) if (x.s >= winStart && x.s < end && x.s <= now){locked += x.p; n++;}
     // 60 one-second values: n already recorded, the rest (60 - n) still to come at ~current price
     const rest = Math.max(0, 60 - n);
     mean = (locked + p * rest) / 60;
@@ -242,7 +242,7 @@ function render(){
 
   const typed = parseFloat(($('tgt').value || '').replace(/[$,]/g, ''));
   {                                  // compare DK's typed target with candidate BRTI values at window open
-    const ws = end - L, at = s0 => samples.find(x => x.s === s0), avg = (a, b) => { let t = 0, c = 0; for (const x of samples) if (x.s > a && x.s <= b){t += x.p; c++;} return c >= 0.75 * (b - a) ? t / c : null; };
+    const ws = end - L, at = s0 => samples.find(x => x.s === s0), avg = (a, b) => { let t = 0, c = 0; for (const x of samples) if (x.s >= a && x.s < b){t += x.p; c++;} return c >= 0.75 * (b - a) ? t / c : null; };
     const near = s0 => { for (let k = 0; k <= 2; k++){ const x = at(s0 - k); if (x) return x.p; } return null; };
     const cands = [
       ['Spot at open', near(ws)],
@@ -257,8 +257,12 @@ function render(){
   let tgtNote = '';
   if (!isFinite(tgt)){             // estimate DK's target: 60-s average just before window start
     const ws = end - L; let sum = 0, cnt = 0;
-    for (const x of samples) if (x.s > ws - 60 && x.s <= ws){sum += x.p; cnt++;}
-    if (cnt >= 45){tgt = sum / cnt; tgtNote = ` · est. target $${fmt(tgt)} (type DK's to override)`;}
+    const km = K.cur, kEnd = km ? Math.round(new Date(km.close_time).getTime() / 1000) : 0;
+    if (L === 900 && km && kEnd === end && isFinite(km.floor_strike)){ tgt = +km.floor_strike; tgtNote = ` · Kalshi target $${fmt(tgt)} (exact)`; }
+    else {
+      for (const x of samples) if (x.s >= ws - 60 && x.s < ws){sum += x.p; cnt++;}
+      if (cnt >= 45){tgt = sum / cnt; tgtNote = ` · est. target $${fmt(tgt)} (type DK's to override)`;}
+    }
   }
   $('lockInfo').textContent += tgtNote;
   if (!isFinite(tgt)){
