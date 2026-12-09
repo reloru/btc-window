@@ -151,6 +151,7 @@ const PML = {live:{}, st:null};          // Polymarket live BBO pushed by the ba
     if (m.type === 'v') onBrti(m);
     if (m.type === 'pmAll'){ PML.live = {}; for (const r of m.d || []) PML.live[r.slug] = r; PML.st = m.st; }
     if (m.type === 'pm') PML.live[m.slug] = m;
+    if (m.type === 'pmBatch') for (const r of m.d || []) PML.live[r.slug] = r;
     if (m.type === 'pmst') PML.st = m.st;
   };
   ws.onopen = () => { delay = 1000; };

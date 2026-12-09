@@ -333,7 +333,11 @@ export class FeedV2 {
     const rec = { slug, bid: num(g('bestBid', 'best_bid')), ask: num(g('bestAsk', 'best_ask')), last: num(g('lastTradePx', 'last_trade_px')),
       bidDepth: g('bidDepth', 'bid_depth') ?? null, askDepth: g('askDepth', 'ask_depth') ?? null, t: Date.now() };
     this.pmBbo[slug] = rec; this.pmSt.lastBboAt = rec.t; this.pmSt.error = null;
-    this.broadcast({ type: 'pm', ...rec });
+    (this.pmDirty ||= new Set()).add(slug);
+    if (!this.pmFlush) this.pmFlush = setTimeout(() => {   // stream runs ~30 msg/s; push changed slugs to browsers 4x/s
+      this.pmFlush = null; const d = [...this.pmDirty].map(k => this.pmBbo[k]).filter(Boolean); this.pmDirty.clear();
+      if (d.length) this.broadcast({ type: 'pmBatch', d });
+    }, 250);
   }
 
   onMsg(raw) {
