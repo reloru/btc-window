@@ -95,7 +95,7 @@ connect('coinbase', 'wss://ws-feed.exchange.coinbase.com',
   m => {if (m.type === 'ticker') setMid('coinbase', m.best_bid, m.best_ask)});
 
 connect('kraken', 'wss://ws.kraken.com/v2',
-  ws => ws.send(JSON.stringify({method:'subscribe', params:{channel:'ticker', symbol:['BTC/USD']}})),
+  ws => ws.send(JSON.stringify({method:'subscribe', params:{channel:'ticker', symbol:['BTC/USD'], event_trigger:'bbo'}})),
   m => {if (m.channel === 'ticker' && m.data && m.data[0]) setMid('kraken', m.data[0].bid, m.data[0].ask)});
 
 connect('bitstamp', 'wss://ws.bitstamp.net',
@@ -198,9 +198,16 @@ function render(){
   }
   $('proj').textContent = '$' + fmt(mean);
 
-  const tgt = parseFloat(($('tgt').value || '').replace(/[$,]/g, ''));
+  let tgt = parseFloat(($('tgt').value || '').replace(/[$,]/g, ''));
+  let tgtNote = '';
+  if (!isFinite(tgt)){             // estimate DK's target: 60-s average just before window start
+    const ws = end - L; let sum = 0, cnt = 0;
+    for (const x of samples) if (x.s > ws - 60 && x.s <= ws){sum += x.p; cnt++;}
+    if (cnt >= 45){tgt = sum / cnt; tgtNote = ` · est. target $${fmt(tgt)} (type DK's to override)`;}
+  }
+  $('lockInfo').textContent += tgtNote;
   if (!isFinite(tgt)){
-    $('diff').textContent = 'enter target'; $('diff').className = 'mid dim';
+    $('diff').textContent = 'enter target (or keep page open through a window start)'; $('diff').className = 'mid dim';
     $('pUp').textContent = '—'; $('fUp').textContent = '—'; $('fDn').textContent = '—'; return;
   }
   const d = mean - tgt;
