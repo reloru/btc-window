@@ -24,3 +24,9 @@ The deploy workflow uploads the `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY` rep
 - Settlement uses the same rule as Kalshi: average of the 60 BRTI seconds in `[T−60s, T)`, rounded to cents. A tie goes Up. Targets match Kalshi to the cent.
 - Taker fee is Θ·C·p·(1−p), rounded per fill to the nearest cent (half-even). The page uses the market's live `feeCoefficient`.
 - If the gateway fails with a 5xx, the Worker retries against `api.polymarket.us`, signed with Ed25519 over `timestampMs + "GET" + path` using the repo secrets `POLYMARKET_US_KEY_ID` and `POLYMARKET_US_SECRET_KEY`. `/api/pmcheck` reports only the HTTP status of one signed request.
+
+## Live Polymarket quotes and deploy restarts (v14)
+
+- The Durable Object keeps one signed connection to `wss://api.polymarket.us/v1/ws/markets` open. It holds one `MARKET_DATA_LITE` subscription (type 2) per market slug, covering the current and next window for 5m, 15m and 1h. Each 10-s alarm subscribes markets that have just come into range and unsubscribes expired ones. A slug can be subscribed only once per connection: re-sending a slug that is already subscribed is rejected with "slug already subscribed".
+- Changed quotes are pushed to pages over `/api/ws` four times a second (`pmBatch`). The page uses them while the stream is connected and the REST snapshot otherwise. A page socket that goes 10 s without a message is replaced.
+- Each deploy stamps `BUILD_N` (the GitHub run number). The object restarts only when a request carries a higher `BUILD_N`. While a deploy rolls out, old and new Worker copies both forward requests, so restarting on any different SHA made the object restart repeatedly.
