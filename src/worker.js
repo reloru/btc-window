@@ -110,6 +110,31 @@ export class FeedV2 {
     this.state.storage.getAlarm().then(a => { if (!a) this.state.storage.setAlarm(Date.now() + 10000); });
   }
 
+  async backfill(force = false) {    // fill gaps from CF Benchmarks' last hour of 1-s values (REST passthrough)
+    const now = Date.now();
+    if (!force && now - (this.lastBackfill || 0) < 60000) return;
+    this.lastBackfill = now;
+    try {
+      const r = await kalshiGet(this.env, '/trade-api/v2/cfbenchmarks/values?id=BRTI');
+      if (r.status !== 200) throw new Error('HTTP ' + r.status + ' ' + r.body.slice(0, 120));
+      const pts = (JSON.parse(r.body).data?.payload || []).map(x => ({ t: +x.time, v: +x.value })).filter(x => isFinite(x.t) && isFinite(x.v));
+      const have = new Set(this.buf.map(x => x.t)); const add = pts.filter(x => !have.has(x.t) && x.t >= now - KEEP_MS);
+      if (add.length) {
+        for (const x of add) { x.a = null; x.q = null; try { this.sql.exec('INSERT OR IGNORE INTO ticks (t, v, a, q) VALUES (?, ?, ?, NULL)', x.t, x.v, null); } catch (e) {} }
+        this.buf = this.buf.concat(add).sort((a, b) => a.t - b.t);
+        this.broadcast({ type: 'hist', d: add.map(x => [x.t, x.v]) });
+      }
+      this.status.backfilled = (this.status.backfilled || 0) + add.length; this.status.backfillError = null;
+    } catch (e) { this.status.backfillError = String(e.message || e); }
+  }
+
+  hasGap() {                         // any hole > 2 s in the kept window, or history shorter than an hour
+    const b = this.buf; if (!b.length) return true;
+    if (b[0].t > Date.now() - KEEP_MS + 120000) return true;
+    for (let i = 1; i < b.length; i++) if (b[i].t - b[i - 1].t > 2000) return true;
+    return false;
+  }
+
   async alarm() {                    // watchdog: reconnect if ticks stall for 6 s
     if (this.up && this.status.lastTickAt && Date.now() - this.status.lastTickAt > 6000) {
       this.status.stalls = (this.status.stalls || 0) + 1;
@@ -117,6 +142,7 @@ export class FeedV2 {
       try { ws.close(1000, 'stalled') } catch (e) {}
     }
     await this.ensureUp();
+    if (this.hasGap()) await this.backfill();
     await this.state.storage.setAlarm(Date.now() + 10000);
   }
 

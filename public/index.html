@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v9</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v10</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -141,7 +141,7 @@ function onBrti(r){ B.v = r.v; B.t = r.t; B.a = r.a; B.rx = Date.now(); const s 
   ws.onmessage = e => { let m; try{ m = JSON.parse(e.data) }catch(err){ return }
     if (m.status) B.status = m.status;
     if (m.type === 'hist'){ const list = m.d ? m.d.map(([t, v]) => ({t, v})) : (m.data || []); mergeHist(list);
-      const r = m.last || list[list.length - 1]; if (r){ B.v = r.v; B.t = r.t; B.a = r.a ?? null; B.rx = Date.now(); } }
+      const r = m.last || (B.v == null ? list[list.length - 1] : null); if (r){ B.v = r.v; B.t = r.t; B.a = r.a ?? null; B.rx = Date.now(); } }
     if (m.type === 'v') onBrti(m);
   };
   ws.onopen = () => { delay = 1000; };
@@ -295,7 +295,8 @@ function render(){
   $('diff').className = 'mid ' + (d >= 0 ? 'up' : 'dn');
 
   let pu = null;
-  if (sd != null) pu = sd < 1e-6 ? (d > 0 ? 1 : 0) : normCdf(d / sd);
+  if (sd != null) pu = sd < 1e-6 ? (d >= 0 ? 1 : 0) : normCdf(d / sd);
+  P.pu = pu; P.end = end; P.L = L; P.kalshi = tgtNote.includes('Kalshi target');
   $('pUp').textContent = pu == null ? '…' : Math.round(pu * 100) + '%';
   $('pBar').style.width = (pu == null ? 50 : pu * 100) + '%';
   $('fUp').textContent = pu == null ? '—' : Math.max(1, Math.min(99, Math.round(pu * 100))) + '¢';
@@ -304,6 +305,8 @@ function render(){
 
 // ---------- Kalshi 15-min market via backend ----------
 const K = {cur:null, last:null, err:null};
+const P = {pu:null, end:0, L:0, kalshi:false};
+const takerFee = c => 7 * (c / 100) * (1 - c / 100);   // cents per contract, before Kalshi rounds each order up to the next cent
 const usd = x => x == null || x === '' ? null : Math.round(parseFloat(x) * 100);
 async function kalshiPoll(){
   try{
@@ -327,6 +330,13 @@ function kalshiRender(){
   const lv = K.last && K.last.expiration_value ? parseFloat(K.last.expiration_value) : null, lt = K.last && K.last.floor_strike;
   el.innerHTML = `<div class="row" style="justify-content:space-between"><div><div class="dim">Target · closes ${closes.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</div><div class="mid">$${fmt(m.floor_strike)}</div></div>`
     + `<div style="text-align:right"><div class="dim">Up bid/ask · Down bid/ask</div><div class="mid"><span class="up">${yb ?? '—'}/${ya ?? '—'}¢</span> · <span class="dn">${nb ?? '—'}/${na ?? '—'}¢</span></div></div></div>`
+    + (() => {
+        const kEnd = Math.round(closes.getTime() / 1000);
+        if (P.pu == null || P.L !== 900 || !P.kalshi || P.end !== kEnd || ya == null || na == null) return `<div class="dim" style="margin-top:6px">Edge vs Kalshi: switch to 15 min mode with no DK target typed</div>`;
+        const eu = P.pu * 100 - ya - takerFee(ya), ed = (1 - P.pu) * 100 - na - takerFee(na);
+        const f = e => `<b class="${e > 0 ? 'up' : 'dn'}">${e >= 0 ? '+' : '−'}${Math.abs(e).toFixed(1)}¢</b>`;
+        return `<div style="margin-top:6px">Edge after taker fee · buy Up at ${ya}¢: ${f(eu)} · buy Down at ${na}¢: ${f(ed)}</div><div class="dim">Fair ${Math.round(P.pu * 100)}¢ / ${Math.round((1 - P.pu) * 100)}¢ · fee ${takerFee(ya).toFixed(1)}¢ / ${takerFee(na).toFixed(1)}¢ per contract, min 1¢ per order</div>`;
+      })()
     + (lv != null ? `<div class="dim" style="margin-top:6px">Last settle (${new Date(K.last.close_time).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}): $${fmt(lv)} vs target $${fmt(lt)} → ${lv >= lt ? '<span class="up">Up</span>' : '<span class="dn">Down</span>'}</div>` : '');
 }
 kalshiPoll(); kalshiLast(); setInterval(kalshiPoll, 2000); setInterval(kalshiLast, 30000); setInterval(kalshiRender, 500);
