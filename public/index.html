@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v6</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v7</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -63,6 +63,11 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
   </div>
   <div class="dim" id="brtiInfo" style="margin:4px 0">BRTI via Kalshi: connecting…</div><table id="venues"></table>
   <div class="dim" style="margin-top:6px">Crypto.com − index = <b id="cdcPrem">—</b> (compare with DK "Live Price" − BRTI ≈ +$30)</div>
+</div>
+
+<div class="card">
+  <div class="dim">Kalshi BTC 15-min (same BRTI settlement)</div>
+  <div id="kal" class="dim">loading…</div>
 </div>
 
 <div class="card">
@@ -271,6 +276,33 @@ function render(){
   $('fUp').textContent = pu == null ? '—' : Math.max(1, Math.min(99, Math.round(pu * 100))) + '¢';
   $('fDn').textContent = pu == null ? '—' : Math.max(1, Math.min(99, Math.round((1 - pu) * 100))) + '¢';
 }
+
+// ---------- Kalshi 15-min market via backend ----------
+const K = {cur:null, last:null, err:null};
+const usd = x => x == null || x === '' ? null : Math.round(parseFloat(x) * 100);
+async function kalshiPoll(){
+  try{
+    const r = await fetch('/api/kalshi', {cache:'no-store'}); const j = await r.json();
+    if (!r.ok) throw new Error(j.error || j.message || ('HTTP ' + r.status));
+    K.cur = (j.markets || [])[0] || null; K.err = null;
+  }catch(e){ K.err = String(e.message || e); }
+}
+async function kalshiLast(){
+  try{
+    const r = await fetch('/api/kalshi?p=' + encodeURIComponent('/trade-api/v2/markets?series_ticker=KXBTC15M&status=settled&limit=1'), {cache:'no-store'});
+    const j = await r.json(); K.last = (j.markets || [])[0] || null;
+  }catch(e){}
+}
+function kalshiRender(){
+  const el = $('kal'); const m = K.cur;
+  if (!m){ el.textContent = K.err ? 'Kalshi error: ' + K.err : 'loading…'; return; }
+  const closes = new Date(m.close_time), yb = usd(m.yes_bid_dollars), ya = usd(m.yes_ask_dollars), nb = usd(m.no_bid_dollars), na = usd(m.no_ask_dollars);
+  const lv = K.last && K.last.expiration_value ? parseFloat(K.last.expiration_value) : null, lt = K.last && K.last.floor_strike;
+  el.innerHTML = `<div class="row" style="justify-content:space-between"><div><div class="dim">Target · closes ${closes.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</div><div class="mid">$${fmt(m.floor_strike)}</div></div>`
+    + `<div style="text-align:right"><div class="dim">Up bid/ask · Down bid/ask</div><div class="mid"><span class="up">${yb ?? '—'}/${ya ?? '—'}¢</span> · <span class="dn">${nb ?? '—'}/${na ?? '—'}¢</span></div></div></div>`
+    + (lv != null ? `<div class="dim" style="margin-top:6px">Last settle (${new Date(K.last.close_time).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}): $${fmt(lv)} vs target $${fmt(lt)} → ${lv >= lt ? '<span class="up">Up</span>' : '<span class="dn">Down</span>'}</div>` : '');
+}
+kalshiPoll(); kalshiLast(); setInterval(kalshiPoll, 2000); setInterval(kalshiLast, 30000); setInterval(kalshiRender, 500);
 
 $('tgt').oninput = render;
 setInterval(render, 250);
