@@ -50,7 +50,12 @@ async function sign(k, msg) {
 // ---------- Durable Object ----------
 export class Feed {
   constructor(state, env) {
+    this.state = state; this.sql = state.storage.sql;
     this.env = env; this.clients = new Set(); this.buf = []; this.up = null; this.connecting = false;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS ticks (t INTEGER PRIMARY KEY, v REAL, a REAL, q REAL)');
+    const cut = Date.now() - KEEP_MS;
+    this.buf = this.sql.exec('SELECT t, v, a, q FROM ticks WHERE t >= ? ORDER BY t', cut).toArray().map(r => ({ t: r.t, v: r.v, a: r.a, q: r.q }));
+    this.lastPrune = 0;
     this.status = { connected: false, subscribed: false, error: null, keyAlg: null, lastTickAt: null, connects: 0 };
     this.idleTimer = null; this.retry = 1000;
   }
@@ -77,7 +82,14 @@ export class Feed {
     return this.json({ error: 'not found' }, 404);
   }
 
-  touch() {}                         // feed stays up; the cron re-opens it if the object was evicted
+  touch() {                          // keep a 20-s alarm chain running so the object stays loaded
+    this.state.storage.getAlarm().then(a => { if (!a) this.state.storage.setAlarm(Date.now() + 20000); });
+  }
+
+  async alarm() {
+    await this.ensureUp();
+    await this.state.storage.setAlarm(Date.now() + 20000);
+  }
 
   broadcast(o) { const s = JSON.stringify(o); for (const c of this.clients) { try { c.send(s) } catch (e) { this.clients.delete(c) } } }
 
@@ -124,6 +136,10 @@ export class Feed {
     if (last && rec.t <= last.t) return;
     this.buf.push(rec); this.status.lastTickAt = Date.now();
     const cut = rec.t - KEEP_MS; while (this.buf.length && this.buf[0].t < cut) this.buf.shift();
+    try {
+      this.sql.exec('INSERT OR REPLACE INTO ticks (t, v, a, q) VALUES (?, ?, ?, ?)', rec.t, rec.v, rec.a, rec.q);
+      if (rec.t - this.lastPrune > 60000) { this.sql.exec('DELETE FROM ticks WHERE t < ?', cut); this.lastPrune = rec.t; }
+    } catch (e) { this.status.error = 'storage: ' + e.message; }
     this.broadcast({ type: 'v', ...rec });
   }
 }
