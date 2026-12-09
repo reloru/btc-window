@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v4</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v5</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -58,11 +58,11 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 
 <div class="card">
   <div class="row" style="justify-content:space-between">
-    <div><div class="dim">Index estimate (now)</div><div class="mid" id="comp">—</div></div>
+    <div><div class="dim" id="srcLbl">Index (now)</div><div class="mid" id="comp">—</div></div>
     <div style="text-align:right"><div class="dim">Volatility</div><div class="mid" id="vol">—</div></div>
   </div>
-  <table id="venues"></table>
-  <div class="dim" style="margin-top:6px">Crypto.com − estimate = <b id="cdcPrem">—</b> (compare with DK "Live Price" − BRTI ≈ +$30)</div>
+  <div class="dim" id="brtiInfo" style="margin:4px 0">BRTI via Kalshi: connecting…</div><table id="venues"></table>
+  <div class="dim" style="margin-top:6px">Crypto.com − index = <b id="cdcPrem">—</b> (compare with DK "Live Price" − BRTI ≈ +$30)</div>
 </div>
 
 <div class="card">
@@ -115,6 +115,30 @@ let cal = +store.get('cal', '0') || 0;
 $('cal').value = cal;
 $('calBtn').onclick = () => {cal = +$('cal').value || 0; store.set('cal', String(cal));};
 
+// ---------- BRTI via own backend (Kalshi cfbenchmarks_value) ----------
+const B = {v:null, t:0, rx:0, a:null, status:null};
+function mergeHist(list){
+  const m = new Map(samples.map(x => [x.s, x]));
+  for (const r of list){ const s = Math.floor(r.t / 1000); m.set(s, {s, p:r.v, b:true}); }
+  samples.length = 0; [...m.values()].sort((a, b) => a.s - b.s).forEach(x => samples.push(x));
+}
+function onBrti(r){ B.v = r.v; B.t = r.t; B.a = r.a; B.rx = Date.now(); const s = Math.floor(r.t / 1000);
+  const last = samples[samples.length - 1];
+  if (last && last.s === s){ last.p = r.v; last.b = true; } else if (!last || s > last.s) samples.push({s, p:r.v, b:true});
+}
+(function brtiConnect(delay = 1000){
+  let ws; try{ ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); }catch(e){ setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); return; }
+  ws.onmessage = e => { let m; try{ m = JSON.parse(e.data) }catch(err){ return }
+    if (m.status) B.status = m.status;
+    if (m.type === 'hist' && m.data){ mergeHist(m.data); const r = m.data[m.data.length - 1]; if (r){ B.v = r.v; B.t = r.t; B.a = r.a; B.rx = Date.now(); } }
+    if (m.type === 'v') onBrti(m);
+  };
+  ws.onopen = () => { delay = 1000; };
+  ws.onclose = () => setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay);
+  ws.onerror = () => { try{ ws.close() }catch(e){} };
+})();
+const brtiLive = () => B.v != null && Date.now() - B.rx < 5000;
+
 function composite(){
   const now = Date.now();
   const mids = Object.values(V).filter(v => v.mid && now - v.t < 10000).map(v => v.mid).sort((a, b) => a - b);
@@ -123,12 +147,15 @@ function composite(){
   const med = mids.length % 2 ? mids[h] : (mids[h - 1] + mids[h]) / 2;
   return med + cal;
 }
+function price(){ return brtiLive() ? B.v : composite(); }
 
 const samples = [];              // {s: unix second, p: price}
 function sampleTick(){
-  const s = Math.floor(Date.now() / 1000), p = composite();
-  if (p != null && (!samples.length || samples[samples.length - 1].s !== s)) samples.push({s, p});
-  while (samples.length && samples[0].s < s - 900) samples.shift();
+  const s = Math.floor(Date.now() / 1000);
+  if (brtiLive()) return;            // BRTI ticks fill samples directly
+  const p = composite();
+  if (p != null && (!samples.length || samples[samples.length - 1].s < s)) samples.push({s, p});
+  while (samples.length && samples[0].s < Math.floor(Date.now() / 1000) - 960) samples.shift();
 }
 
 function sigmaPerSqrtSec(){       // std dev of 1-s changes over the last 10 min
@@ -165,16 +192,21 @@ function render(){
   $('end').textContent = new Date(end * 1000).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
   $('left').textContent = `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}`;
 
-  const p = composite(), sig = sigmaPerSqrtSec();
+  const p = price(), est = composite(), sig = sigmaPerSqrtSec();
   $('comp').textContent = p == null ? 'connecting…' : '$' + fmt(p);
+  $('srcLbl').textContent = brtiLive() ? 'BRTI (now) · settlement index' : 'Exchange estimate (now) · BRTI feed down';
+  const st = B.status || {};
+  $('brtiInfo').textContent = brtiLive()
+    ? `BRTI via Kalshi: live · Kalshi 60-s avg $${fmt(B.a)} · exchange estimate ${est == null ? '—' : (est - cal - B.v >= 0 ? '+' : '−') + '$' + fmt(Math.abs(est - cal - B.v))} vs BRTI`
+    : `BRTI via Kalshi: ${st.error ? 'error: ' + st.error : st.connected ? 'connected, waiting for ticks' : 'connecting…'}`;
   $('vol').textContent = sig == null ? 'warming up' : `±$${fmt(sig * 60 ** 0.5, 0)}/min`;
 
   // venue table
   $('venues').innerHTML = Object.values(V).map(v => {
-    const ok = v.mid && nowMs - v.t < 10000, d = ok && p != null ? v.mid + cal - p : null;
+    const ok = v.mid && nowMs - v.t < 10000, d = ok && p != null ? v.mid + (brtiLive() ? 0 : cal) - p : null;
     return `<tr><td>${v.n}</td><td>${ok ? '$' + fmt(v.mid) : '<span class="dim">no data</span>'}</td><td class="${d > 0 ? 'up' : d < 0 ? 'dn' : ''}">${d == null ? '' : (d >= 0 ? '+' : '') + fmt(d)}</td></tr>`;
   }).join('');
-  $('cdcPrem').textContent = V.cdc.mid && p != null && nowMs - V.cdc.t < 10000 ? (V.cdc.mid + cal - p >= 0 ? '+$' : '−$') + fmt(Math.abs(V.cdc.mid + cal - p)) : '—';
+  {const off = brtiLive() ? 0 : cal; $('cdcPrem').textContent = V.cdc.mid && p != null && nowMs - V.cdc.t < 10000 ? (V.cdc.mid + off - p >= 0 ? '+$' : '−$') + fmt(Math.abs(V.cdc.mid + off - p)) : '—';}
 
   if (p == null){return;}
 

@@ -1,0 +1,129 @@
+// btc-window backend: relays CF Benchmarks BRTI from Kalshi's authenticated WebSocket.
+// Secrets: KALSHI_API_KEY_ID, KALSHI_PRIVATE_KEY (Ed25519 or RSA PEM).
+
+const KALSHI_HOST = 'https://external-api-ws.kalshi.com';
+const WS_PATH = '/trade-api/ws/v2';
+const KEEP_MS = 16 * 60 * 1000;      // history kept for late joiners
+const IDLE_CLOSE_MS = 120 * 1000;    // close upstream this long after last client leaves
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (url.pathname.startsWith('/api/')) {
+      const stub = env.FEED.get(env.FEED.idFromName('brti'));
+      return stub.fetch(req);
+    }
+    return env.ASSETS.fetch(req);
+  }
+};
+
+// ---------- signing ----------
+function b64ToBytes(b64) { const s = atob(b64); const a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; }
+function bytesToB64(buf) { const a = new Uint8Array(buf); let s = ''; for (const c of a) s += String.fromCharCode(c); return btoa(s); }
+function derLen(n) { if (n < 128) return [n]; const out = []; while (n) { out.unshift(n & 255); n >>= 8; } return [0x80 | out.length, ...out]; }
+function der(tag, bytes) { return Uint8Array.from([tag, ...derLen(bytes.length), ...bytes]); }
+function wrapPkcs1(pkcs1) {        // PKCS#1 RSAPrivateKey -> PKCS#8 PrivateKeyInfo
+  const version = Uint8Array.from([0x02, 0x01, 0x00]);
+  const algId = Uint8Array.from([0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00]);
+  return der(0x30, Uint8Array.from([...version, ...algId, ...der(0x04, pkcs1)]));
+}
+async function loadKey(pemRaw) {
+  const pem = pemRaw.replace(/\\n/g, '\n');
+  let derBytes = b64ToBytes(pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, ''));
+  if (/BEGIN RSA PRIVATE KEY/.test(pem)) {
+    derBytes = wrapPkcs1(derBytes);
+    return { alg: 'RSA', key: await crypto.subtle.importKey('pkcs8', derBytes, { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['sign']) };
+  }
+  try { return { alg: 'Ed25519', key: await crypto.subtle.importKey('pkcs8', derBytes, { name: 'Ed25519' }, false, ['sign']) }; }
+  catch (e) { return { alg: 'RSA', key: await crypto.subtle.importKey('pkcs8', derBytes, { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['sign']) }; }
+}
+async function sign(k, msg) {
+  const data = new TextEncoder().encode(msg);
+  const sig = k.alg === 'Ed25519' ? await crypto.subtle.sign({ name: 'Ed25519' }, k.key, data)
+                                  : await crypto.subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, k.key, data);
+  return bytesToB64(sig);
+}
+
+// ---------- Durable Object ----------
+export class Feed {
+  constructor(state, env) {
+    this.env = env; this.clients = new Set(); this.buf = []; this.up = null; this.connecting = false;
+    this.status = { connected: false, subscribed: false, error: null, keyAlg: null, lastTickAt: null, connects: 0 };
+    this.idleTimer = null; this.retry = 1000;
+  }
+
+  json(o, code = 200) { return new Response(JSON.stringify(o), { status: code, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
+
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/api/status') {
+      this.touch(); this.ensureUp();
+      for (let i = 0; i < 30 && !this.buf.length && !this.status.error; i++) await new Promise(r => setTimeout(r, 200));
+      return this.json({ ...this.status, clients: this.clients.size, history: this.buf.length, last: this.buf[this.buf.length - 1] || null });
+    }
+    if (url.pathname === '/api/ws') {
+      if (req.headers.get('Upgrade') !== 'websocket') return this.json({ error: 'expected websocket' }, 426);
+      const pair = new WebSocketPair(); const [client, server] = Object.values(pair);
+      server.accept(); this.clients.add(server);
+      server.send(JSON.stringify({ type: 'hist', data: this.buf, status: this.status }));
+      const drop = () => { this.clients.delete(server); this.touch(); };
+      server.addEventListener('close', drop); server.addEventListener('error', drop);
+      this.touch(); this.ensureUp();
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    return this.json({ error: 'not found' }, 404);
+  }
+
+  touch() {                          // schedule upstream close when idle
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => { if (!this.clients.size && this.up) { try { this.up.close(1000, 'idle') } catch (e) {} } }, IDLE_CLOSE_MS);
+  }
+
+  broadcast(o) { const s = JSON.stringify(o); for (const c of this.clients) { try { c.send(s) } catch (e) { this.clients.delete(c) } } }
+
+  async ensureUp() {
+    if (this.up || this.connecting) return;
+    this.connecting = true;
+    try {
+      const id = this.env.KALSHI_API_KEY_ID, pem = this.env.KALSHI_PRIVATE_KEY;
+      if (!id || !pem) throw new Error('missing KALSHI_API_KEY_ID or KALSHI_PRIVATE_KEY secret');
+      if (!this.key) { this.key = await loadKey(pem); this.status.keyAlg = this.key.alg; }
+      const ts = String(Date.now());
+      const sig = await sign(this.key, ts + 'GET' + WS_PATH);
+      const resp = await fetch(KALSHI_HOST + WS_PATH, { headers: { Upgrade: 'websocket', 'KALSHI-ACCESS-KEY': id, 'KALSHI-ACCESS-TIMESTAMP': ts, 'KALSHI-ACCESS-SIGNATURE': sig } });
+      const ws = resp.webSocket;
+      if (!ws) throw new Error(`upgrade refused: HTTP ${resp.status} ${(await resp.text()).slice(0, 300)}`);
+      ws.accept(); this.up = ws; this.status.connected = true; this.status.error = null; this.status.connects++; this.retry = 1000;
+      ws.send(JSON.stringify({ id: 1, cmd: 'subscribe', params: { channels: ['cfbenchmarks_value'], index_ids: ['BRTI'] } }));
+      ws.addEventListener('message', e => this.onMsg(e.data));
+      const gone = () => {
+        if (this.up !== ws) return;
+        this.up = null; this.status.connected = false; this.status.subscribed = false;
+        this.broadcast({ type: 'status', status: this.status });
+        if (this.clients.size) setTimeout(() => this.ensureUp(), this.retry), this.retry = Math.min(this.retry * 2, 30000);
+      };
+      ws.addEventListener('close', gone); ws.addEventListener('error', gone);
+    } catch (e) {
+      this.status.error = String(e && e.message || e);
+      this.broadcast({ type: 'status', status: this.status });
+      if (this.clients.size) setTimeout(() => this.ensureUp(), this.retry), this.retry = Math.min(this.retry * 2, 30000);
+    } finally { this.connecting = false; }
+  }
+
+  onMsg(raw) {
+    let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return; }
+    if (m.type === 'subscribed') { this.status.subscribed = true; this.broadcast({ type: 'status', status: this.status }); return; }
+    if (m.type === 'error') { this.status.error = 'kalshi: ' + JSON.stringify(m.msg); this.broadcast({ type: 'status', status: this.status }); return; }
+    if (m.type !== 'cfbenchmarks_value' || !m.msg || m.msg.index_id !== 'BRTI') return;
+    let d; try { d = JSON.parse(m.msg.data); } catch (e) { return; }
+    const rec = { t: +d.time, v: +d.value,
+      a: m.msg.avg_60s_data ? +m.msg.avg_60s_data.value : null,
+      q: m.msg.last_60s_windowed_average_15min ? +m.msg.last_60s_windowed_average_15min.value : null };
+    if (!isFinite(rec.t) || !isFinite(rec.v)) return;
+    const last = this.buf[this.buf.length - 1];
+    if (last && rec.t <= last.t) return;
+    this.buf.push(rec); this.status.lastTickAt = Date.now();
+    const cut = rec.t - KEEP_MS; while (this.buf.length && this.buf[0].t < cut) this.buf.shift();
+    this.broadcast({ type: 'v', ...rec });
+  }
+}
