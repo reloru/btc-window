@@ -16,3 +16,11 @@ Deploy: pushes to `main` deploy via `.github/workflows/deploy.yml` (wrangler, st
 `src/worker.js` runs a Durable Object (`Feed`) that signs in to Kalshi's WebSocket (`wss://external-api-ws.kalshi.com/trade-api/ws/v2`, signature over `timestamp + "GET" + "/trade-api/ws/v2"`, Ed25519 or RSA-PSS key) and subscribes to `cfbenchmarks_value` for `BRTI`. It keeps 16 minutes of ticks and relays them to the page over `/api/ws`. `/api/status` returns connection state and the last tick.
 
 The deploy workflow uploads the `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY` repo secrets as Worker secrets. If the BRTI feed is down, the page falls back to the exchange estimate.
+
+## Polymarket US (v12)
+
+- `/api/pmbtc?h=5m|15m|1h` returns the current BTC up/down window from the Polymarket US public gateway in one call: slug (`cpc-btc-updown-<h>-YYYY-MM-DD-HHMMz`, window start in UTC), `priceToBeat`, fee coefficient, BBO (Up bid/ask; Down = 100 − opposite side) and the previous window's settlement.
+- The gateway edge-caches GETs, 404s included, for 30 s. The Worker adds a unique `_=` query parameter to force fresh reads. Stamped terms are cached for 20 s and settled ones for 10 min.
+- Settlement uses the same rule as Kalshi: average of the 60 BRTI seconds in `[T−60s, T)`, rounded to cents. A tie goes Up. Targets match Kalshi to the cent.
+- Taker fee is Θ·C·p·(1−p), rounded per fill to the nearest cent (half-even). The page uses the market's live `feeCoefficient`.
+- If the gateway fails with a 5xx, the Worker retries against `api.polymarket.us`, signed with Ed25519 over `timestampMs + "GET" + path` using the repo secrets `POLYMARKET_US_KEY_ID` and `POLYMARKET_US_SECRET_KEY`. `/api/pmcheck` reports only the HTTP status of one signed request.
