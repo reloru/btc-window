@@ -162,6 +162,9 @@ export class FeedV2 {
     this.lastPrune = 0;
     this.status = { connected: false, subscribed: false, error: null, keyAlg: null, lastTickAt: null, connects: 0 };
     this.idleTimer = null; this.retry = 1000;
+    // Polymarket US markets stream: live BBO for current + next BTC up/down windows
+    this.pmUp = null; this.pmConnecting = false; this.pmRetry = 1000; this.pmSub = null; this.pmBbo = {};
+    this.pmSt = { connected: false, error: null, connects: 0, msgs: 0, lastMsgAt: null, lastBboAt: null, slugs: [] };
   }
 
   json(o, code = 200) { return new Response(JSON.stringify(o), { status: code, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
@@ -173,16 +176,18 @@ export class FeedV2 {
     if (url.pathname === '/api/status') {
       this.touch(); this.ensureUp();
       for (let i = 0; i < 30 && !this.buf.length && !this.status.error; i++) await new Promise(r => setTimeout(r, 200));
-      return this.json({ ...this.status, build: this.env.BUILD || null, clients: this.clients.size, history: this.buf.length, last: this.buf[this.buf.length - 1] || null });
+      this.pmEnsure();
+      return this.json({ ...this.status, build: this.env.BUILD || null, clients: this.clients.size, history: this.buf.length, last: this.buf[this.buf.length - 1] || null, pm: { ...this.pmSt, bbo: Object.values(this.pmBbo) } });
     }
     if (url.pathname === '/api/ws') {
       if (req.headers.get('Upgrade') !== 'websocket') return this.json({ error: 'expected websocket' }, 426);
       const pair = new WebSocketPair(); const [client, server] = Object.values(pair);
       server.accept(); this.clients.add(server);
       server.send(JSON.stringify({ type: 'hist', d: this.buf.map(r => [r.t, r.v]), last: this.buf[this.buf.length - 1] || null, status: this.status }));
+      server.send(JSON.stringify({ type: 'pmAll', d: Object.values(this.pmBbo), st: this.pmSt }));
       const drop = () => { this.clients.delete(server); this.touch(); };
       server.addEventListener('close', drop); server.addEventListener('error', drop);
-      this.touch(); this.ensureUp();
+      this.touch(); this.ensureUp(); this.pmEnsure();
       return new Response(null, { status: 101, webSocket: client });
     }
     return this.json({ error: 'not found' }, 404);
@@ -224,6 +229,12 @@ export class FeedV2 {
       try { ws.close(1000, 'stalled') } catch (e) {}
     }
     await this.ensureUp();
+    if (this.pmUp && this.pmSt.lastMsgAt && Date.now() - this.pmSt.lastMsgAt > 60000) {   // PM stream silent (no heartbeat) for 60 s
+      this.pmSt.stalls = (this.pmSt.stalls || 0) + 1;
+      const ws = this.pmUp; this.pmUp = null; this.pmSub = null; this.pmSt.connected = false;
+      try { ws.close(1000, 'stalled') } catch (e) {}
+    }
+    await this.pmEnsure();
     if (this.hasGap()) await this.backfill();
     await this.state.storage.setAlarm(Date.now() + 10000);
   }
@@ -257,6 +268,72 @@ export class FeedV2 {
       this.broadcast({ type: 'status', status: this.status });
       setTimeout(() => this.ensureUp(), this.retry), this.retry = Math.min(this.retry * 2, 30000);
     } finally { this.connecting = false; }
+  }
+
+  pmSlugs() {                        // current and next window for each horizon, so a rollover is already streaming
+    const now = Date.now() / 1000, out = [];
+    for (const [h, L] of Object.entries(PM_H)) { const st = Math.floor(now / L) * L; out.push(pmSlug(h, st), pmSlug(h, st + L)); }
+    return out;
+  }
+
+  pmStatus() { this.broadcast({ type: 'pmst', st: this.pmSt }); }
+
+  async pmEnsure() {
+    if (!this.env.POLYMARKET_US_KEY_ID || !this.env.POLYMARKET_US_SECRET_KEY) { this.pmSt.error = 'missing POLYMARKET_US_* secrets'; return; }
+    if (this.pmUp) { this.pmResub(); return; }
+    if (this.pmConnecting) return;
+    this.pmConnecting = true;
+    try {
+      const key = await pmKey(this.env), ts = String(Date.now()), path = '/v1/ws/markets';
+      const sig = await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(ts + 'GET' + path));
+      const resp = await fetch(PM_API + path, { headers: { Upgrade: 'websocket', 'X-PM-Access-Key': String(this.env.POLYMARKET_US_KEY_ID).trim(), 'X-PM-Timestamp': ts, 'X-PM-Signature': bytesToB64(sig) } });
+      const ws = resp.webSocket;
+      if (!ws) throw new Error(`upgrade refused: HTTP ${resp.status} ${(await resp.text()).slice(0, 300)}`);
+      ws.accept(); this.pmUp = ws; this.pmSub = null; this.pmRetry = 1000;
+      Object.assign(this.pmSt, { connected: true, error: null, lastMsgAt: Date.now() }); this.pmSt.connects++;
+      ws.addEventListener('message', e => this.pmMsg(e.data));
+      const gone = ev => {
+        if (this.pmUp !== ws) return;
+        this.pmUp = null; this.pmSub = null; this.pmSt.connected = false;
+        this.pmSt.closed = ev && ev.code ? `${ev.code} ${ev.reason || ''}`.trim() : 'error';
+        this.pmStatus();
+        setTimeout(() => this.pmEnsure(), this.pmRetry); this.pmRetry = Math.min(this.pmRetry * 2, 60000);
+      };
+      ws.addEventListener('close', gone); ws.addEventListener('error', gone);
+      this.pmResub(); this.pmStatus();
+    } catch (e) {
+      this.pmSt.error = String(e && e.message || e); this.pmStatus();
+      setTimeout(() => this.pmEnsure(), this.pmRetry); this.pmRetry = Math.min(this.pmRetry * 2, 60000);
+    } finally { this.pmConnecting = false; }
+  }
+
+  pmResub() {                        // subscribe the new slug set, then drop the old subscription
+    const slugs = this.pmSlugs(), key = slugs.join(',');
+    if (this.pmSub && this.pmSub.key === key) return;
+    const id = 'bbo-' + Date.now();
+    try {
+      this.pmUp.send(JSON.stringify({ subscribe: { request_id: id, subscription_type: 2, market_slugs: slugs } }));
+      if (this.pmSub) this.pmUp.send(JSON.stringify({ unsubscribe: { request_id: this.pmSub.id } }));
+    } catch (e) { this.pmSt.error = 'subscribe: ' + (e.message || e); return; }
+    this.pmSub = { id, key }; this.pmSt.slugs = slugs;
+    for (const k of Object.keys(this.pmBbo)) if (!slugs.includes(k)) delete this.pmBbo[k];
+  }
+
+  pmMsg(raw) {
+    let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch (e) { return; }
+    this.pmSt.lastMsgAt = Date.now(); this.pmSt.msgs++;
+    if (m.heartbeat) return;
+    if (m.error) { this.pmSt.error = 'polymarket: ' + (typeof m.error === 'string' ? m.error : JSON.stringify(m.error)); this.pmStatus(); return; }
+    const d = m.marketDataLite || m.market_data_lite;
+    if (!d) { if (!this.pmSt.other) this.pmSt.other = JSON.stringify(m).slice(0, 400); return; }
+    if (!this.pmSt.sample) this.pmSt.sample = JSON.stringify(m).slice(0, 600);
+    const g = (a, b) => d[a] !== undefined ? d[a] : d[b];
+    const num = x => x == null ? null : typeof x === 'object' ? (x.value != null ? +x.value : null) : +x;
+    const slug = g('marketSlug', 'market_slug'); if (!slug) return;
+    const rec = { slug, bid: num(g('bestBid', 'best_bid')), ask: num(g('bestAsk', 'best_ask')), last: num(g('lastTradePx', 'last_trade_px')),
+      bidDepth: g('bidDepth', 'bid_depth') ?? null, askDepth: g('askDepth', 'ask_depth') ?? null, t: Date.now() };
+    this.pmBbo[slug] = rec; this.pmSt.lastBboAt = rec.t; this.pmSt.error = null;
+    this.broadcast({ type: 'pm', ...rec });
   }
 
   onMsg(raw) {

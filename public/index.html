@@ -30,7 +30,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v13</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v14</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -141,6 +141,7 @@ function onBrti(r){ B.v = r.v; B.t = r.t; B.a = r.a; B.rx = Date.now(); const s 
   const last = samples[samples.length - 1];
   if (last && last.s === s){ last.p = r.v; last.b = true; } else if (!last || s > last.s) samples.push({s, p:r.v, b:true});
 }
+const PML = {live:{}, st:null};          // Polymarket live BBO pushed by the backend stream
 (function brtiConnect(delay = 1000){
   let ws; try{ ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws'); }catch(e){ setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay); return; }
   ws.onmessage = e => { let m; try{ m = JSON.parse(e.data) }catch(err){ return }
@@ -148,6 +149,9 @@ function onBrti(r){ B.v = r.v; B.t = r.t; B.a = r.a; B.rx = Date.now(); const s 
     if (m.type === 'hist'){ const list = m.d ? m.d.map(([t, v]) => ({t, v})) : (m.data || []); mergeHist(list);
       const r = m.last || (B.v == null ? list[list.length - 1] : null); if (r){ B.v = r.v; B.t = r.t; B.a = r.a ?? null; B.rx = Date.now(); } }
     if (m.type === 'v') onBrti(m);
+    if (m.type === 'pmAll'){ PML.live = {}; for (const r of m.d || []) PML.live[r.slug] = r; PML.st = m.st; }
+    if (m.type === 'pm') PML.live[m.slug] = m;
+    if (m.type === 'pmst') PML.st = m.st;
   };
   ws.onopen = () => { delay = 1000; };
   ws.onclose = () => setTimeout(() => brtiConnect(Math.min(delay * 2, 30000)), delay);
@@ -380,10 +384,11 @@ function pmRender(){
   $('pmLbl').textContent = `Polymarket US BTC ${h} up/down (same BRTI settlement, ties go Up)`;
   if (!d || d.h !== h){ el.textContent = PM.err ? 'Polymarket error: ' + PM.err : 'loading…'; return; }
   if (!d.status){ el.textContent = 'No Polymarket market for this window yet' + (d.error ? ` (${d.error})` : ''); return; }
-  const b = d.bbo || {}, ub = cents(b.bid), ua = cents(b.ask), db = ua == null ? null : Math.round((100 - ua) * 10) / 10, da = ub == null ? null : Math.round((100 - ub) * 10) / 10;
+  const lv = PML.st && PML.st.connected ? PML.live[d.slug] : null;   // live stream beats the REST snapshot
+  const b = lv ? {...(d.bbo || {}), bid: lv.bid, ask: lv.ask, last: lv.last} : (d.bbo || {}), ub = cents(b.bid), ua = cents(b.ask), db = ua == null ? null : Math.round((100 - ua) * 10) / 10, da = ub == null ? null : Math.round((100 - ub) * 10) / 10;
   const th = d.fee ?? 0.11, closes = new Date(d.end * 1000), open = b.state === 'MARKET_STATE_OPEN';
   let html = `<div class="row" style="justify-content:space-between"><div><div class="dim">Target · closes ${closes.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}</div><div class="mid">${d.priceToBeat == null ? '<span class="dim">stamping…</span>' : '$' + fmt(d.priceToBeat)}</div></div>`
-    + `<div style="text-align:right"><div class="dim">Up bid/ask · Down bid/ask</div><div class="mid"><span class="up">${ub ?? '—'}/${ua ?? '—'}¢</span> · <span class="dn">${db ?? '—'}/${da ?? '—'}¢</span></div></div></div>`;
+    + `<div style="text-align:right"><div class="dim">Up bid/ask · Down bid/ask · ${lv ? '<span class="up">live</span>' : 'REST'}</div><div class="mid"><span class="up">${ub ?? '—'}/${ua ?? '—'}¢</span> · <span class="dn">${db ?? '—'}/${da ?? '—'}¢</span></div></div></div>`;
   if (!open) html += `<div class="dn" style="margin-top:6px">Book state: ${String(b.state || d.status).replace(/^MARKET_(STATE|STATUS)_/, '').toLowerCase()}</div>`;
   const pu = P.end === d.end ? puFor(d.priceToBeat) : null;
   if (pu == null || (ua == null && da == null)) html += `<div class="dim" style="margin-top:6px">Edge: ${d.priceToBeat == null ? 'waiting for target' : pu == null ? 'waiting for projection' : 'no offers on either side'}</div>`;
