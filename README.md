@@ -30,3 +30,11 @@ The deploy workflow uploads the `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY` rep
 - The Durable Object keeps one signed connection to `wss://api.polymarket.us/v1/ws/markets` open. It holds one `MARKET_DATA_LITE` subscription (type 2) per market slug, covering the current and next window for 5m, 15m and 1h. Each 10-s alarm subscribes markets that have just come into range and unsubscribes expired ones. A slug can be subscribed only once per connection: re-sending a slug that is already subscribed is rejected with "slug already subscribed".
 - Changed quotes are pushed to pages over `/api/ws` four times a second (`pmBatch`). The page uses them while the stream is connected and the REST snapshot otherwise. A page socket that goes 10 s without a message is replaced.
 - Each deploy stamps `BUILD_N` (the GitHub run number). The object restarts only when a request carries a higher `BUILD_N`. While a deploy rolls out, old and new Worker copies both forward requests, so restarting on any different SHA made the object restart repeatedly.
+
+## Kalshi live quotes (v15)
+
+- The backend's existing Kalshi socket also carries a `ticker` subscription for the current and next KXBTC15M markets. Ticker names are generated from the window's close time in US Eastern, e.g. `KXBTC15M-26DEC091330-30`. Each 10-s alarm runs `add_markets` before `delete_markets`, because removing a subscription's last market would switch it to all markets. Quotes are pushed to pages as `k` messages, and the page falls back to REST while the socket is down.
+- Kalshi's REST market listings are cached. In testing, the filtered listing the page polls stayed at 60/61¢ for about 25 s while the ticker stream moved between 58 and 65¢.
+- Prices are kept to 0.1¢ because KXBTC15M uses the `tapered_deci_cent` price grid.
+- Fees: KXBTC15M is `quadratic` with `fee_multiplier` 1, which matches the 0.07·C·P·(1−P) taker fee the page uses. No series fee changes are scheduled.
+- Settlement window, checked 2026-12-09 against the last four settlements: the average over [T−60s, T) matches `expiration_value` within 0.3¢. The (T−60s, T] window that the WebSocket docs give for `last_60s_windowed_average_15min` is off by 12–73¢.
