@@ -10,7 +10,7 @@ export default {
     const url = new URL(req.url);
     if (url.pathname === '/api/kalshi') return kalshiProxy(url, env);
     if (url.pathname.startsWith('/api/')) {
-      const stub = env.FEED.get(env.FEED.idFromName('brti'));
+      const stub = env.FEED2.get(env.FEED2.idFromName('brti'));
       const fwd = new Request(req); fwd.headers.set('x-build', env.BUILD || '');
       return stub.fetch(fwd);
     }
@@ -18,7 +18,7 @@ export default {
   },
   // every minute: keep the BRTI feed connected so history always covers the current window
   async scheduled(evt, env, ctx) {
-    ctx.waitUntil(env.FEED.get(env.FEED.idFromName('brti')).fetch('https://feed/api/status', { headers: { 'x-build': env.BUILD || '' } }));
+    ctx.waitUntil(env.FEED2.get(env.FEED2.idFromName('brti')).fetch('https://feed/api/status', { headers: { 'x-build': env.BUILD || '' } }));
   }
 };
 
