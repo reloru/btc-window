@@ -4,7 +4,6 @@
 const KALSHI_HOST = 'https://external-api-ws.kalshi.com';
 const WS_PATH = '/trade-api/ws/v2';
 const KEEP_MS = 16 * 60 * 1000;      // history kept for late joiners
-const IDLE_CLOSE_MS = 120 * 1000;    // close upstream this long after last client leaves
 
 export default {
   async fetch(req, env) {
@@ -14,6 +13,10 @@ export default {
       return stub.fetch(req);
     }
     return env.ASSETS.fetch(req);
+  },
+  // every minute: keep the BRTI feed connected so history always covers the current window
+  async scheduled(evt, env, ctx) {
+    ctx.waitUntil(env.FEED.get(env.FEED.idFromName('brti')).fetch('https://feed/api/status'));
   }
 };
 
@@ -74,10 +77,7 @@ export class Feed {
     return this.json({ error: 'not found' }, 404);
   }
 
-  touch() {                          // schedule upstream close when idle
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => { if (!this.clients.size && this.up) { try { this.up.close(1000, 'idle') } catch (e) {} } }, IDLE_CLOSE_MS);
-  }
+  touch() {}                         // feed stays up; the cron re-opens it if the object was evicted
 
   broadcast(o) { const s = JSON.stringify(o); for (const c of this.clients) { try { c.send(s) } catch (e) { this.clients.delete(c) } } }
 
@@ -100,13 +100,13 @@ export class Feed {
         if (this.up !== ws) return;
         this.up = null; this.status.connected = false; this.status.subscribed = false;
         this.broadcast({ type: 'status', status: this.status });
-        if (this.clients.size) setTimeout(() => this.ensureUp(), this.retry), this.retry = Math.min(this.retry * 2, 30000);
+        setTimeout(() => this.ensureUp(), this.retry), this.retry = Math.min(this.retry * 2, 30000);
       };
       ws.addEventListener('close', gone); ws.addEventListener('error', gone);
     } catch (e) {
       this.status.error = String(e && e.message || e);
       this.broadcast({ type: 'status', status: this.status });
-      if (this.clients.size) setTimeout(() => this.ensureUp(), this.retry), this.retry = Math.min(this.retry * 2, 30000);
+      setTimeout(() => this.ensureUp(), this.retry), this.retry = Math.min(this.retry * 2, 30000);
     } finally { this.connecting = false; }
   }
 

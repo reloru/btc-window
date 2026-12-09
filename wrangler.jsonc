@@ -4,5 +4,6 @@
   "compatibility_date": "2026-11-01",
   "assets": { "directory": "./public", "binding": "ASSETS" },
   "durable_objects": { "bindings": [{ "name": "FEED", "class_name": "Feed" }] },
+  "triggers": { "crons": ["* * * * *"] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Feed"] }]
 }
