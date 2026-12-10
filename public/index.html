@@ -37,7 +37,7 @@ td{padding:5px 0;border-bottom:1px solid #222}td:not(:first-child){text-align:ri
 </head>
 <body>
 <div class="row" style="justify-content:space-between">
-  <div><b>BTC Window</b> <span class="dim">v18</span> <span class="dim" id="clock"></span></div>
+  <div><b>BTC Window</b> <span class="dim">v19</span> <span class="dim" id="clock"></span></div>
   <select id="len"><option value="5">5 min</option><option value="15">15 min</option><option value="60">1 hr</option></select>
 </div>
 
@@ -349,12 +349,13 @@ const P = {mean:null, sd:null, end:0, L:0};
 const puFor = t => P.end === 0 || P.sd == null || !isFinite(t) ? null : P.sd < 1e-6 ? (P.mean >= t ? 1 : 0) : normCdf((P.mean - t) / P.sd);
 const edgeHtml = e => `<b class="${e > 0 ? 'up' : 'dn'}">${e >= 0 ? '+' : '−'}${Math.abs(e).toFixed(1)}¢</b>`;
 const takerFee = c => 7 * (c / 100) * (1 - c / 100);   // cents per contract, before rounding
-// Order size for fee math (contracts). Kalshi retail: each fill's balance change is aligned to $0.01, so an order's
-// cost is ceil_cent(N·P + 0.07·N·P(1−P)); rounding overpayment is rebated only once it reaches 1¢ within the order.
+// Order size for fee math (contracts). Kalshi: a fill's balance change is aligned to $0.0001 for a direct (Kalshi.com)
+// account, verified on this account's fills (e.g. 33.87 x $0.029 + fee $0.06677 = $1.04900), so an order costs
+// ceil_$0.0001(N·P + 0.07·N·P(1−P)). FCM-cleared (broker) accounts align to $0.01 instead.
 const qty = () => { const n = Math.floor(+(($('qty') || {}).value)); return n >= 1 && n <= 100000 ? n : 1; };
 try { const q0 = localStorage.getItem('btcw.qty'); if (q0) $('qty').value = q0; } catch (e) {}
 $('qty').addEventListener('input', () => { try { localStorage.setItem('btcw.qty', $('qty').value); } catch (e) {} });
-const kCost = (c, n) => Math.ceil(n * c + n * takerFee(c) - 1e-9) / n;            // all-in cents per contract, Kalshi taker
+const kCost = (c, n) => Math.ceil((n * c + n * takerFee(c)) * 100 - 1e-6) / 100 / n;   // all-in cents per contract, Kalshi taker ($0.0001 = 0.01¢ alignment)
 const rhe = x => { const f = Math.floor(x), d = x - f; return d > 0.5 + 1e-9 ? f + 1 : d < 0.5 - 1e-9 ? f : (f % 2 ? f + 1 : f); };
 const pmCost = (c, th, n) => (n * c + rhe(th * 100 * n * (c / 100) * (1 - c / 100))) / n;   // Polymarket: fee rounded half-even per fill
 // Kalshi KXBTC15M ticker for the window closing at closeSec (close time in US Eastern), same as the backend
@@ -410,7 +411,7 @@ function kalshiRender(){
         if (pu == null || ya == null || na == null) return `<div class="dim" style="margin-top:6px">Edge vs Kalshi: shown when the selected window ends with this market (15 min, or the last 5 min of it)</div>`;
         const n = qty(), cu = kCost(ya, n), cd = kCost(na, n), eu = pu * 100 - cu, ed = (1 - pu) * 100 - cd, f = edgeHtml;
         return `<div style="margin-top:6px">Edge after fees, ${n} contract${n > 1 ? 's' : ''} · buy Up at ${ya}¢: ${f(eu)} · buy Down at ${na}¢: ${f(ed)}</div>`
-          + `<div class="dim">Fair ${Math.round(pu * 100)}¢ / ${Math.round((1 - pu) * 100)}¢ · all-in ${cu.toFixed(2)}¢ / ${cd.toFixed(2)}¢ per contract (order cost rounds up to the cent) · resting limit orders pay no fee on this series · ticks 0.1¢ below 10¢ and above 90¢, 1¢ between</div>`;
+          + `<div class="dim">Fair ${Math.round(pu * 100)}¢ / ${Math.round((1 - pu) * 100)}¢ · all-in ${cu.toFixed(2)}¢ / ${cd.toFixed(2)}¢ per contract (order cost rounds up to $0.0001) · resting limit orders pay no fee on this series · ticks 0.1¢ below 10¢ and above 90¢, 1¢ between</div>`;
       })()
     + (() => {                       // what Kalshi's own chart shows: rolling 60-s BRTI average over (t−60s, t], verified vs live_data
         if (B.v == null || B.t == null || Date.now() - B.rx > 5000) return '';

@@ -41,7 +41,7 @@ The deploy workflow uploads the `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY` rep
 
 ## Kalshi doc findings applied (v16–v17)
 
-- **Fees by order size.** Retail Kalshi balances align to $0.01, and a fill's rounding overpayment is rebated only once it reaches 1¢ within the order. An order therefore costs ceil_cent(N·P + 0.07·N·P(1−P)): 1 contract at 5¢ costs 6¢. Polymarket rounds each fill's fee half-even to the cent. The **Contracts** input feeds every edge and cost comparison.
+- **Fees by order size.** A Kalshi.com (direct-member) account's balance changes align to $0.0001. This was verified on the account's own fills: 33.87 × $0.029 + fee $0.06677 = $1.04900. An order therefore costs ceil_$0.0001(N·P + 0.07·N·P(1−P)): 1 contract at 5¢ costs 5.34¢. FCM-cleared broker accounts align to $0.01. Polymarket rounds each fill's fee half-even to the cent, and Θ = 0.11 is the app's Tier 1 rate for hand trades (the API rate 0.0695 plus rebate is API-only). The **Contracts** input feeds every edge and cost comparison.
 - **No maker fee.** KXBTC15M is `fee_type: quadratic`, so resting limit orders pay no fee. Price ticks are 0.1¢ below 10¢ and above 90¢, and 1¢ in between (`tapered_deci_cent`).
 - **Market discovery.** The page builds the current ticker from the close time and reads that single market, because the filtered listing lags at rollover (it returned a finalized market after 19:00). The next market exists early with `floor_strike: null` until it opens; the card shows "stamping…" until then.
 - **Rules.** The market resolves Yes if the 60-s BRTI average before close is greater than or equal to the target (`strike_type: greater_or_equal`), with the value rounded to 2 decimals. `settlement_timer_seconds` is 1, and settlement landed about 6 s after close.
