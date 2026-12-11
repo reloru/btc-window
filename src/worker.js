@@ -36,13 +36,15 @@ async function kalshiGet(env, path) {           // path like /trade-api/v2/marke
   const r = await fetch(REST_BASE + path, { headers: { 'KALSHI-ACCESS-KEY': env.KALSHI_API_KEY_ID, 'KALSHI-ACCESS-TIMESTAMP': ts, 'KALSHI-ACCESS-SIGNATURE': sig, accept: 'application/json' } });
   return { status: r.status, body: await r.text() };
 }
+// Error text for API responses: the message of an Error, never the stack or an arbitrary thrown value.
+const errText = e => (e instanceof Error ? e.message : 'request failed');
 async function kalshiProxy(url, env) {
   const p = url.searchParams.get('p') || '/trade-api/v2/markets?series_ticker=KXBTC15M&status=open';
   if (!/^\/trade-api\/v2\/(markets|series|events|cfbenchmarks|exchange|live_data)(\/|\?|$)/.test(p)) return new Response('{"error":"path not allowed"}', { status: 400, headers: { 'content-type': 'application/json' } });
   const hit = cache.get(p);
   if (hit && Date.now() - hit.at < 1000) return new Response(hit.body, { status: hit.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
   try { const r = await kalshiGet(env, p); cache.set(p, { at: Date.now(), ...r }); return new Response(r.body, { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
-  catch (e) { return new Response(JSON.stringify({ error: String(e.message || e) }), { status: 502, headers: { 'content-type': 'application/json' } }); }
+  catch (e) { return new Response(JSON.stringify({ error: errText(e) }), { status: 502, headers: { 'content-type': 'application/json' } }); }
 }
 
 // ---------- Polymarket US public gateway (read-only, allow-listed paths) ----------
@@ -56,7 +58,7 @@ async function pmProxy(url, env) {
     const r = await fetch(PM_GATEWAY + p, { headers: { accept: 'application/json', 'user-agent': 'btc-window/1.0' } });
     const body = await r.text(); cache.set(key, { at: Date.now(), status: r.status, body });
     return new Response(body, { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-  } catch (e) { return new Response(JSON.stringify({ error: String(e.message || e) }), { status: 502, headers: { 'content-type': 'application/json' } }); }
+  } catch (e) { return new Response(JSON.stringify({ error: errText(e) }), { status: 502, headers: { 'content-type': 'application/json' } }); }
 }
 
 // ---------- Polymarket US authenticated API (Ed25519 over ts + METHOD + path, no query) ----------
@@ -79,10 +81,10 @@ async function pmAuthGet(env, path) {
 // key check: reports only HTTP status per probe path (never account data, since this URL is public)
 async function pmCheck(url, env) {
   const out = { keyIdSet: !!env.POLYMARKET_US_KEY_ID, secretSet: !!env.POLYMARKET_US_SECRET_KEY, probes: [] };
-  try { await pmKey(env); out.keyImport = 'ok'; } catch (e) { out.keyImport = String(e.message || e); }
+  try { await pmKey(env); out.keyImport = 'ok'; } catch (e) { out.keyImport = errText(e); }
   if (out.keyImport === 'ok') for (const p of ['/v1/account/balances']) {
     try { const r = await pmAuthGet(env, p); const t = await r.text(); out.probes.push({ path: p, status: r.status, error: r.ok ? undefined : t.slice(0, 200) }); }
-    catch (e) { out.probes.push({ path: p, error: String(e.message || e) }); }
+    catch (e) { out.probes.push({ path: p, error: errText(e) }); }
   }
   return new Response(JSON.stringify(out, null, 1), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
@@ -222,7 +224,7 @@ export class FeedV2 {
         this.broadcast({ type: 'hist', d: add.map(x => [x.t, x.v]) });
       }
       this.status.backfilled = (this.status.backfilled || 0) + add.length; this.status.backfillError = null;
-    } catch (e) { this.status.backfillError = String(e.message || e); }
+    } catch (e) { this.status.backfillError = errText(e); }
   }
 
   hasGap() {                         // any hole > 2 s in the kept window, or history shorter than an hour
